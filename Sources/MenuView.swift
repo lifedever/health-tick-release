@@ -152,7 +152,7 @@ private struct MenuTimerCircle: View {
         }
         let total: Int
         if state.phase == .working || (state.phase == .paused && state.remainingSeconds > 0) {
-            total = state.config.workMinutes * 60
+            total = state.isPlanGap ? 0 : state.currentWorkTotalSeconds
         } else if state.phase == .breaking {
             // Floating/fullscreen users see this circle when they open the
             // menu mid-break (menuWindow users get BreakCardView instead).
@@ -421,6 +421,8 @@ private struct MenuControls: View {
                     state.togglePause()
                 }
             }
+
+            .disabled(state.isPlanGap)
 
             controlButton(title: L.resetAction, icon: "arrow.counterclockwise") {
                 state.reset()

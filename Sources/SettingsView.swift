@@ -4,7 +4,7 @@ import AppKit
 import Combine
 
 private enum SettingsTab: Hashable {
-    case system, rhythm, schedule, breakTab, reminders, about
+    case system, rhythm, dayPlan, schedule, breakTab, reminders, about
 }
 
 struct SettingsView: View {
@@ -35,6 +35,12 @@ struct SettingsView: View {
             }
             .tag(SettingsTab.rhythm)
             .tabItem { Label(L.tabRhythm, systemImage: "timer") }
+
+            Group {
+                if selectedTab == .dayPlan { DayPlanTab() } else { Color.clear }
+            }
+            .tag(SettingsTab.dayPlan)
+            .tabItem { Label(L.tabDayPlan, systemImage: "calendar.day.timeline.left") }
 
             Group {
                 if selectedTab == .schedule { ScheduleTab() } else { Color.clear }
@@ -603,29 +609,10 @@ struct RhythmTab: View {
         ScrollView(.vertical) {
             VStack(spacing: 12) {
                 sectionHeader(L.sectionRhythm)
-                // Timer sliders
                 VStack(spacing: 16) {
-                    sliderRow(icon: "deskclock.fill", label: L.workDuration, value: Binding(
-                        get: { Double(state.config.workMinutes) },
-                        set: { state.config.workMinutes = Int($0) }
-                    ), range: 1...120, unit: L.unitMinutes, color: .green)
-                    .opacity(state.config.eyeCareMode ? 0.5 : 1.0)
-                    .disabled(state.config.eyeCareMode)
-
-                    VStack(spacing: 4) {
-                        HStack {
-                            settingIcon("cup.and.saucer.fill", .orange)
-                            Text(L.breakDuration).font(.callout)
-                            Spacer()
-                            Text(L.formatBreakDuration(state.config.breakSeconds))
-                                .font(.callout.monospacedDigit().bold())
-                                .foregroundStyle(.orange)
-                                .frame(width: 90, alignment: .trailing)
-                        }
-                        Slider(value: Binding(
-                            get: { Double(state.config.breakSeconds) },
-                            set: { state.config.breakSeconds = Int($0) }
-                        ), in: 20...900, step: 10).tint(.orange)
+                    VStack(spacing: 16) {
+                        durationSetting(work: true, value: $state.config.workMinutes)
+                        durationSetting(work: false, value: $state.config.breakSeconds)
                     }
                     .opacity(state.config.eyeCareMode ? 0.5 : 1.0)
                     .disabled(state.config.eyeCareMode)
@@ -766,6 +753,21 @@ struct RhythmTab: View {
         }
     }
 
+    private func durationSetting(work: Bool, value: Binding<Int>) -> some View {
+        let color: Color = work ? .green : .orange
+        return VStack(spacing: 4) {
+            HStack {
+                settingIcon(work ? "deskclock.fill" : "cup.and.saucer.fill", color)
+                Text(work ? L.workDuration : L.breakDuration).font(.callout)
+                Spacer()
+                DurationField(value: value, work: work)
+            }
+            Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0) }),
+                   in: (work ? 1 : 20)...max(work ? 120 : 900, Double(value.wrappedValue)),
+                   step: work ? 1 : 10).tint(color)
+        }
+    }
+
     private func sliderRow(icon: String, label: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String, color: Color) -> some View {
         VStack(spacing: 4) {
             HStack {
@@ -779,6 +781,25 @@ struct RhythmTab: View {
             }
             Slider(value: value, in: range, step: 1).tint(color)
         }
+    }
+}
+
+// Sliders cover common durations. Direct entry also accepts longer values.
+struct DurationField: View {
+    @Binding var value: Int
+    let work: Bool
+
+    var body: some View {
+        let range = work ? Rhythm.workRange : Rhythm.breakRange
+        let valid = Binding<Int>(get: { value }, set: { newValue in
+            value = min(range.upperBound, max(range.lowerBound, newValue))
+        })
+        TextField(work ? L.workDuration : L.breakDuration, value: valid, format: .number.grouping(.never))
+            .labelsHidden()
+            .frame(width: 68)
+            .multilineTextAlignment(.trailing)
+            .monospacedDigit()
+        Text(work ? L.unitMinutes : L.unitSeconds).font(.callout)
     }
 }
 

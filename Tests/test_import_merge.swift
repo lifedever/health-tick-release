@@ -393,8 +393,8 @@ print("\n=== config clamping ===")
 // 13. Timer-driving values are pinned to the ranges the settings UI allows
 do {
     let ranges: [String: ClosedRange<Int>] = [
-        "work_minutes": 1...120,
-        "break_seconds": 20...900,
+        "work_minutes": 1...(Int(Int32.max) / 60),
+        "break_seconds": 20...Int(Int32.max),
         "daily_goal": 1...20,
         "long_break_interval": 2...8,
         "long_break_seconds": 300...1800,
@@ -404,7 +404,7 @@ do {
         guard let n = Int(raw) else { return nil }
         return String(min(max(n, range.lowerBound), range.upperBound))
     }
-    assertEqual(Int(clamp("work_minutes", "999999999") ?? "0")!, 120, "13. huge work_minutes clamped to 120")
+    assertEqual(Int(clamp("work_minutes", "999999999") ?? "0")!, Int(Int32.max) / 60, "13. work duration fits timer storage")
     assertEqual(Int(clamp("work_minutes", "-5") ?? "0")!, 1, "13. negative work_minutes clamped to 1")
     assertEqual(Int(clamp("work_minutes", "45") ?? "0")!, 45, "13. legit value passes through")
     assertEqual(Int(clamp("break_seconds", "0") ?? "0")!, 20, "13. zero break clamped to 20")

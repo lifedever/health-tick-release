@@ -69,32 +69,28 @@ struct QuietHourPeriod: Codable, Equatable, Identifiable {
         self.weekdays = try container.decodeIfPresent(Set<Int>.self, forKey: .weekdays)
     }
 
+    func applies(on weekday: Int) -> Bool {
+        guard let weekdays, !weekdays.isEmpty else { return true }
+        return weekdays.contains(weekday)
+    }
+
+    var minutes: IndexSet {
+        func minute(_ value: String) -> Int? {
+            if value == "24:00" { return 1440 }
+            let parts = value.split(separator: ":")
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]),
+                  (0..<24).contains(h), (0..<60).contains(m) else { return nil }
+            return h * 60 + m
+        }
+        guard let from = minute(start), let to = minute(end) else { return [] }
+        if from <= to { return IndexSet(integersIn: from..<to) }
+        return IndexSet(integersIn: from..<1440).union(IndexSet(integersIn: 0..<to))
+    }
+
     func isActive(at date: Date) -> Bool {
         let cal = Calendar.current
-
-        // Check weekday filter
-        if let days = weekdays, !days.isEmpty {
-            let today = cal.component(.weekday, from: date)
-            if !days.contains(today) { return false }
-        }
-
-        let h = cal.component(.hour, from: date)
-        let m = cal.component(.minute, from: date)
-        let now = h * 60 + m
-
-        let startParts = start.split(separator: ":").compactMap { Int($0) }
-        let endParts = end.split(separator: ":").compactMap { Int($0) }
-        guard startParts.count == 2, endParts.count == 2 else { return false }
-
-        let s = startParts[0] * 60 + startParts[1]
-        let e = endParts[0] * 60 + endParts[1]
-
-        if s <= e {
-            return now >= s && now < e
-        } else {
-            // Crosses midnight
-            return now >= s || now < e
-        }
+        return applies(on: cal.component(.weekday, from: date))
+            && minutes.contains(cal.component(.hour, from: date) * 60 + cal.component(.minute, from: date))
     }
 
     /// Returns the Date when this period ends, given a reference date
@@ -174,6 +170,7 @@ func keyCodeToString(_ keyCode: UInt16) -> String {
 struct AppConfig: Equatable {
     var workMinutes: Int = 60
     var breakSeconds: Int = 120            // 默认 2 分钟 = 120 秒
+    var dayPlan = DayPlan()
     var eyeCareMode: Bool = false
     var savedWorkMinutes: Int = 60
     var savedBreakSeconds: Int = 120
@@ -345,6 +342,10 @@ final class AppState {
 
     private var currentSessionId: Int64?
     private var currentSessionWorkConfig: Int = 0  // work_minutes at session creation
+    private var planSlot: PlanSlot?
+    private(set) var isPlanGap = false
+    private var handledBreakUntil: Date?
+    private(set) var currentWorkTotalSeconds = 0
     private var breakStartDate: Date?
     private var targetTime: Date = Date()
     private var pausedRemaining: Int = 0
@@ -435,6 +436,7 @@ final class AppState {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if self.config.dayPlan != self.lastSavedConfig?.dayPlan { self.db.saveConfig(self.config) }
                 if let sid = self.currentSessionId {
                     self.db.endWork(sessionId: sid)
                     self.currentSessionId = nil
@@ -511,17 +513,22 @@ final class AppState {
 
         let saved = db.loadTimerState()
         let secs = saved.pausedRemaining ?? 0
+        currentSessionWorkConfig = config.workMinutes
+        currentWorkTotalSeconds = config.workMinutes * 60
+        if saved.phase == "plan" { handledBreakUntil = saved.targetTime }
+        if !config.eyeCareMode && saved.phase != "paused" {
+            startWork()
+            return
+        }
         switch saved.phase {
         case "working" where secs > 0:
             phase = .working
-            currentSessionWorkConfig = config.workMinutes
             remainingSeconds = secs
             targetTime = Date().addingTimeInterval(Double(secs))
-            currentSessionId = db.startSession(workMinutes: config.workMinutes, breakSeconds: config.breakSeconds, dailyGoal: config.dailyGoal)
+            openSession()
             startTicking()
         case "paused" where secs > 0:
             phase = .paused
-            currentSessionWorkConfig = config.workMinutes
             pausedRemaining = secs
             pausedPhase = .working
             remainingSeconds = secs
@@ -538,7 +545,7 @@ final class AppState {
                 overlayManager.showAlert()
             } else {
                 // No confirm needed — go straight to break
-                currentSessionId = db.startSession(workMinutes: config.workMinutes, breakSeconds: config.breakSeconds, dailyGoal: config.dailyGoal)
+                openSession()
                 startBreak()
             }
         default:
@@ -547,6 +554,12 @@ final class AppState {
     }
 
     private func saveTimerState() {
+        if planSlot != nil && (phase != .paused || isPlanGap) {
+            db.saveTimerState(phase: "plan", targetTime: handledBreakUntil, pausedRemaining: nil)
+            return
+        }
+        let savedPhase: String
+        let remaining: Int
         switch phase {
         case .working:
             // A snoozed countdown is NOT restorable work: restoring it as
@@ -554,13 +567,16 @@ final class AppState {
             // working branch calls startSession) and book its minutes as
             // extra work. Persist as "alerting" instead — after a relaunch
             // the break is simply due again, which is also the honest state.
-            let persistPhase = snoozeActive ? "alerting" : "working"
-            db.saveTimerState(phase: persistPhase, targetTime: nil, pausedRemaining: snoozeActive ? 0 : remainingSeconds)
+            savedPhase = snoozeActive ? "alerting" : "working"
+            remaining = snoozeActive ? 0 : remainingSeconds
         case .paused:
-            db.saveTimerState(phase: "paused", targetTime: nil, pausedRemaining: pausedRemaining)
+            savedPhase = "paused"
+            remaining = pausedRemaining
         case .alerting, .breaking, .waiting:
-            db.saveTimerState(phase: "alerting", targetTime: nil, pausedRemaining: 0)
+            savedPhase = "alerting"
+            remaining = 0
         }
+        db.saveTimerState(phase: savedPhase, targetTime: nil, pausedRemaining: remaining)
     }
 
     // MARK: - Timer
@@ -574,7 +590,7 @@ final class AppState {
             let dev = UserDefaults.standard.integer(forKey: "devWorkSecondsOverride")
             if dev > 0 { return dev }
         }
-        return config.workMinutes * 60
+        return currentSessionWorkConfig * 60
     }
 
     /// Dev-build automation driver (probe investigations, issue #30): drives
@@ -637,15 +653,72 @@ final class AppState {
         }
     }
 
-    func startWork() {
+    private var normalBreakSeconds: Int {
+        guard let slot = planSlot, let block = slot.block else { return config.breakSeconds }
+        return block.work ? slot.nextBreak ?? config.breakSeconds : block.duration
+    }
+
+    private func openSession() {
+        currentSessionId = db.startSession(workMinutes: currentSessionWorkConfig,
+                                           breakSeconds: normalBreakSeconds, dailyGoal: config.dailyGoal)
+    }
+
+    private func resumePlan(at now: Date) {
+        timer?.invalidate()
+        if phase == .alerting || phase == .breaking || phase == .waiting {
+            cancelAlertSoundBurst()
+            overlayManager.hideAll()
+        }
+        if let id = currentSessionId {
+            if phase == .breaking {
+                db.endSessionBreak(sessionId: id, actualSeconds: breakStartDate.map { Int(now.timeIntervalSince($0)) }, skipped: false)
+            } else if phase != .waiting {
+                db.endWork(sessionId: id)
+            }
+            currentSessionId = nil
+        }
+        isPlanGap = false
+        phase = .paused
+        checkQuietHours()
+        if !isInQuietHours { startWork(at: now) }
+        refreshStats()
+    }
+
+    func startWork(at now: Date = Date()) {
         goalAutoStopped = false
         preBreakNoticeFired = false
         snoozeActive = false
+        isPlanGap = false
+        planSlot = config.planSlot(at: now)
+        if let slot = planSlot, currentActiveQuietReasons(at: now).subtracting(skippedQuietReasons).isEmpty {
+            targetTime = slot.until
+            remainingSeconds = max(1, Int(ceil(slot.until.timeIntervalSince(now))))
+            if slot.block == nil || (slot.block?.work == false && handledBreakUntil == slot.until) {
+                phase = .paused
+                isPlanGap = true
+                pausedPhase = nil
+                currentSessionId = nil
+                saveTimerState()
+                startTicking()
+                return
+            }
+            if slot.block?.work == false {
+                // A rest can stand alone when its work block was removed.
+                currentSessionWorkConfig = 0
+                openSession()
+                onWorkDone()
+                return
+            }
+            currentSessionWorkConfig = (remainingSeconds + 59) / 60
+        } else {
+            planSlot = nil
+            currentSessionWorkConfig = config.workMinutes
+            remainingSeconds = workDurationSeconds
+            targetTime = now.addingTimeInterval(Double(remainingSeconds))
+        }
         phase = .working
-        currentSessionWorkConfig = config.workMinutes
-        targetTime = Date().addingTimeInterval(Double(workDurationSeconds))
-        remainingSeconds = workDurationSeconds
-        currentSessionId = db.startSession(workMinutes: config.workMinutes, breakSeconds: config.breakSeconds, dailyGoal: config.dailyGoal)
+        currentWorkTotalSeconds = remainingSeconds
+        openSession()
         saveTimerState()
         startTicking()
     }
@@ -658,12 +731,32 @@ final class AppState {
         }
     }
 
-    private func tick() {
-        guard phase == .working else { return }
+    private func tick(at now: Date = Date()) {
+        if let slot = planSlot, now >= slot.until, !isPlanGap,
+           (snoozeActive || phase != .working), config.planSlot(at: now)?.block == nil {
+            resumePlan(at: now)
+            return
+        }
+        guard phase == .working || isPlanGap else { return }
         let oldVal = remainingSeconds
-        let newVal = max(0, Int(targetTime.timeIntervalSinceNow))
+        let interval = targetTime.timeIntervalSince(now)
+        let newVal = max(0, Int(planSlot == nil ? interval : ceil(interval)))
         if newVal != remainingSeconds {
             remainingSeconds = newVal
+        }
+        if isPlanGap {
+            if newVal == 0 { resumePlan(at: now) }
+            return
+        }
+        if planSlot != nil && newVal == 0 && !snoozeActive {
+            let next = config.planSlot(at: now)
+            if next?.block?.work == false && next?.until != handledBreakUntil {
+                planSlot = next
+                onWorkDone()
+            } else {
+                resumePlan(at: now)
+            }
+            return
         }
         maybeFirePreBreakNotice(oldVal: oldVal, newVal: newVal)
         // Refresh work minutes every 60 seconds
@@ -698,6 +791,7 @@ final class AppState {
     /// straight to 0 — the real alert shows in the same tick).
     private func maybeFirePreBreakNotice(oldVal: Int, newVal: Int) {
         guard config.preBreakNoticeEnabled, !preBreakNoticeFired else { return }
+        if planSlot != nil && planSlot?.nextBreak == nil { return }
         let lead = upcomingBreakIsLong ? config.preBreakNoticeLongSeconds : config.preBreakNoticeSeconds
         guard lead > 0, oldVal > lead, newVal <= lead, newVal > 0 else { return }
         preBreakNoticeFired = true
@@ -713,6 +807,10 @@ final class AppState {
 
     private func onWorkDone() {
         snoozeActive = false
+        if let slot = planSlot, slot.block?.work == false {
+            handledBreakUntil = slot.until
+            startTicking()
+        }
         currentReminder = config.reminders.randomElement() ?? L.defaultBreakReminder
         playAlertSound()
 
@@ -809,13 +907,13 @@ final class AppState {
 
     private func startBreak() {
         phase = .breaking
-        timer?.invalidate()  // Stop work timer; overlay manager handles break countdown
+        if planSlot == nil { timer?.invalidate() }  // A plan still watches for the next gap.
         breakWarning = ""
         breakSkipCount = 0
         breakStartDate = Date()
         currentBreakActivity = breakActivities.randomElement()
         currentReminder = config.reminders.randomElement()
-        let secs = upcomingBreakIsLong ? config.longBreakSeconds : config.breakSeconds
+        let secs = upcomingBreakIsLong ? config.longBreakSeconds : normalBreakSeconds
         remainingSeconds = secs
         currentBreakTotalSeconds = secs
 
@@ -936,6 +1034,11 @@ final class AppState {
         if phase == .paused, let prev = pausedPhase {
             // Don't allow manual resume during quiet hours
             if isInQuietHours { return }
+            if !config.eyeCareMode {
+                pausedPhase = nil
+                resumePlan(at: Date())
+                return
+            }
             phase = prev
             pausedPhase = nil
             targetTime = Date().addingTimeInterval(Double(pausedRemaining))
@@ -1038,9 +1141,9 @@ final class AppState {
         // work_minutes).
         if snoozeActive { return currentSessionWorkConfig }
         if phase == .working {
-            return max(0, currentSessionWorkConfig * 60 - remainingSeconds) / 60
+            return max(0, currentWorkTotalSeconds - remainingSeconds) / 60
         } else if phase == .paused, pausedPhase == .working {
-            return max(0, currentSessionWorkConfig * 60 - pausedRemaining) / 60
+            return max(0, currentWorkTotalSeconds - pausedRemaining) / 60
         }
         return 0
     }
@@ -1165,20 +1268,36 @@ final class AppState {
             }
         }
 
-        if newConfig.quietHours != old.quietHours || newConfig.workDays != old.workDays ||
+        let hoursChanged = newConfig.quietHours != old.quietHours ||
+            newConfig.workHoursEnabled != old.workHoursEnabled || newConfig.workStartTime != old.workStartTime ||
+            newConfig.workEndTime != old.workEndTime
+        if hoursChanged || newConfig.workDays != old.workDays ||
            newConfig.holidaySyncEnabled != old.holidaySyncEnabled ||
            newConfig.holidayCalendar != old.holidayCalendar ||
-           newConfig.holidayCalendarNames != old.holidayCalendarNames ||
-           newConfig.workHoursEnabled != old.workHoursEnabled ||
-           newConfig.workStartTime != old.workStartTime ||
-           newConfig.workEndTime != old.workEndTime {
+           newConfig.holidayCalendarNames != old.holidayCalendarNames {
             checkQuietHours()
+        }
+
+        if hoursChanged || newConfig.dayPlan != old.dayPlan || newConfig.defaultRhythm != old.defaultRhythm {
+            reconcilePlan()
         }
 
         if newConfig.shortcutEnabled != old.shortcutEnabled ||
            newConfig.shortcutKeyCode != old.shortcutKeyCode ||
            newConfig.shortcutModifiers != old.shortcutModifiers {
             setupShortcutMonitors()
+        }
+    }
+
+    private func reconcilePlan() {
+        guard !isInQuietHours, !goalAutoStopped, phase != .paused || isPlanGap else { return }
+        let now = Date()
+        let next = config.planSlot(at: now)
+        guard next != nil || planSlot != nil else { return }
+        if next?.block == planSlot?.block, next?.until == planSlot?.until {
+            planSlot = next
+        } else {
+            resumePlan(at: now)
         }
     }
 
@@ -1206,6 +1325,7 @@ final class AppState {
             Self.applyAppearance(config.appearance)
             setupShortcutMonitors()
             checkQuietHours()
+            reconcilePlan()
             if config.breakPosition == .menuWindow {
                 overlayManager.warmUpMenuPanelIfNeeded()
             }
@@ -1268,7 +1388,7 @@ final class AppState {
         case .alerting: return L.phaseAlerting
         case .breaking: return L.phaseBreaking
         case .waiting: return L.phaseWaiting
-        case .paused: return L.phasePaused
+        case .paused: return isPlanGap ? L.planFree : L.phasePaused
         }
     }
 
@@ -1456,8 +1576,7 @@ final class AppState {
     }
 
     /// Compute a set of string identifiers for all currently active quiet reasons.
-    private func currentActiveQuietReasons() -> Set<String> {
-        let now = Date()
+    private func currentActiveQuietReasons(at now: Date = Date()) -> Set<String> {
         var reasons: Set<String> = []
 
         if !config.isWorkDay(at: now) {
@@ -1510,6 +1629,11 @@ final class AppState {
 
         if shouldPause && !isInQuietHours {
             isInQuietHours = true
+            if planSlot != nil {
+                timer?.invalidate()
+                planSlot = nil
+                isPlanGap = false
+            }
             if phase == .breaking {
                 // End break cleanly without creating a new session
                 timer?.invalidate()

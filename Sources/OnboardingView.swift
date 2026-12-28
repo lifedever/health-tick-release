@@ -15,8 +15,8 @@ struct OnboardingView: View {
     @State private var workDays: Set<Int> = [2, 3, 4, 5, 6]
 
     // Step 2: Work rhythm
-    @State private var workInterval: Double = 60
-    @State private var breakDuration: Double = 120  // now in seconds
+    @State private var workInterval = 60
+    @State private var breakDuration = 120
 
     private var effectiveMinutes: Int {
         let totalMin = Int(workEnd.timeIntervalSince(workStart)) / 60
@@ -25,7 +25,7 @@ struct OnboardingView: View {
     }
 
     private var recommendedGoal: Int {
-        let cycle = Int(workInterval) + Int(breakDuration) / 60
+        let cycle = workInterval + breakDuration / 60
         guard cycle > 0 else { return 1 }
         return max(1, effectiveMinutes / cycle)
     }
@@ -279,12 +279,10 @@ struct OnboardingView: View {
                         Text(L.onboardingWorkInterval)
                             .font(.callout)
                         Spacer()
-                        Text("\(Int(workInterval)) \(L.unitMinutes)")
-                            .font(.callout.bold().monospacedDigit())
-                            .foregroundStyle(.green)
-                            .frame(width: 65, alignment: .trailing)
+                        DurationField(value: $workInterval, work: true)
                     }
-                    Slider(value: $workInterval, in: 10...90, step: 5)
+                    Slider(value: Binding(get: { Double(workInterval) }, set: { workInterval = Int($0) }),
+                           in: 1...max(90, Double(workInterval)), step: 1)
                         .tint(.green)
                 }
 
@@ -296,12 +294,10 @@ struct OnboardingView: View {
                         Text(L.onboardingBreakDuration)
                             .font(.callout)
                         Spacer()
-                        Text(L.formatBreakDuration(Int(breakDuration)))
-                            .font(.callout.bold().monospacedDigit())
-                            .foregroundStyle(.orange)
-                            .frame(width: 80, alignment: .trailing)
+                        DurationField(value: $breakDuration, work: false)
                     }
-                    Slider(value: $breakDuration, in: 20...900, step: 10)
+                    Slider(value: Binding(get: { Double(breakDuration) }, set: { breakDuration = Int($0) }),
+                           in: 20...max(900, Double(breakDuration)), step: 10)
                         .tint(.orange)
                 }
             }
@@ -331,9 +327,9 @@ struct OnboardingView: View {
             VStack(spacing: 0) {
                 summaryRow(icon: "clock.fill", color: .blue, label: L.onboardingEffectiveWork, value: "\(effectiveMinutes) \(L.unitMinutes)")
                 Divider().padding(.leading, 44)
-                summaryRow(icon: "deskclock.fill", color: .green, label: L.workDuration, value: "\(Int(workInterval)) \(L.unitMinutes)")
+                summaryRow(icon: "deskclock.fill", color: .green, label: L.workDuration, value: "\(workInterval) \(L.unitMinutes)")
                 Divider().padding(.leading, 44)
-                summaryRow(icon: "cup.and.saucer.fill", color: .orange, label: L.breakDuration, value: L.formatBreakDuration(Int(breakDuration)))
+                summaryRow(icon: "cup.and.saucer.fill", color: .orange, label: L.breakDuration, value: L.formatBreakDuration(breakDuration))
                 Divider().padding(.leading, 44)
                 summaryRow(icon: "target", color: .purple, label: L.onboardingDailyGoal, value: "\(recommendedGoal) \(L.unitTimes)")
             }
@@ -377,8 +373,8 @@ struct OnboardingView: View {
     // MARK: - Actions
 
     private func applySettings() {
-        state.config.workMinutes = Int(workInterval)
-        state.config.breakSeconds = Int(breakDuration)
+        state.config.workMinutes = workInterval
+        state.config.breakSeconds = breakDuration
         state.config.dailyGoal = recommendedGoal
         state.config.workDays = workDays
 

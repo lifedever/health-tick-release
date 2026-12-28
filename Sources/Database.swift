@@ -97,6 +97,7 @@ final class Database {
 
     func loadConfig() -> AppConfig {
         var config = AppConfig()
+        var planJSON: String?
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "SELECT key, value FROM config", -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
@@ -108,6 +109,7 @@ final class Database {
                     // Migration: old key → convert minutes to seconds
                     config.breakSeconds = (Int(value) ?? 2) * 60
                 case "break_seconds": config.breakSeconds = Int(value) ?? 120
+                case "day_plan_v1": planJSON = value
                 case "eye_care_mode": config.eyeCareMode = value == "1"
                 case "saved_work_minutes": config.savedWorkMinutes = Int(value) ?? 60
                 case "saved_break_seconds": config.savedBreakSeconds = Int(value) ?? 120
@@ -176,6 +178,8 @@ final class Database {
         }
         sqlite3_finalize(stmt)
 
+        if let planJSON { config.dayPlan = DayPlan.decode(planJSON, config: config) ?? DayPlan() }
+
         // Set global language immediately
         L.lang = config.language
 
@@ -192,6 +196,9 @@ final class Database {
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('work_minutes', '\(config.workMinutes)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('break_seconds', '\(config.breakSeconds)')")
+        if let data = try? JSONEncoder().encode(config.dayPlan) {
+            exec("INSERT OR REPLACE INTO config (key, value) VALUES ('day_plan_v1', '\(String(decoding: data, as: UTF8.self))')")
+        }
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('eye_care_mode', '\(config.eyeCareMode ? "1" : "0")')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('saved_work_minutes', '\(config.savedWorkMinutes)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('saved_break_seconds', '\(config.savedBreakSeconds)')")
@@ -622,10 +629,13 @@ final class Database {
         let iso = ISO8601DateFormatter()
         let targetStr = targetTime.map { iso.string(from: $0) } ?? ""
         let pausedStr = pausedRemaining.map { "\($0)" } ?? ""
-        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('timer_phase', '\(phase)')")
-        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('timer_target_time', '\(targetStr)')")
-        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('timer_paused_remaining', '\(pausedStr)')")
-        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('timer_save_date', '\(Self.todayString())')")
+        exec("""
+            INSERT OR REPLACE INTO config (key, value) VALUES
+                ('timer_phase', '\(phase)'),
+                ('timer_target_time', '\(targetStr)'),
+                ('timer_paused_remaining', '\(pausedStr)'),
+                ('timer_save_date', '\(Self.todayString())')
+            """)
     }
 
     func loadTimerState() -> (phase: String, targetTime: Date?, pausedRemaining: Int?) {
@@ -693,6 +703,9 @@ final class Database {
     // MARK: - Export
 
     static let exportVersion = 1
+    private static let transientKeys: Set<String> = [
+        "timer_phase", "timer_target_time", "timer_paused_remaining", "timer_save_date", "overtime_active"
+    ]
 
     func exportAllData() -> [String: Any] {
         let iso = ISO8601DateFormatter()
@@ -748,14 +761,13 @@ final class Database {
         result["sessions"] = sessions
 
         // Config (exclude transient timer state)
-        let excludeKeys: Set<String> = ["timer_phase", "timer_target_time", "timer_paused_remaining", "overtime_active"]
         var config: [String: String] = [:]
         stmt = nil
         if sqlite3_prepare_v2(db, "SELECT key, value FROM config", -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let key = String(cString: sqlite3_column_text(stmt, 0))
                 let value = String(cString: sqlite3_column_text(stmt, 1))
-                if !excludeKeys.contains(key) {
+                if !Self.transientKeys.contains(key) {
                     config[key] = value
                 }
             }
@@ -960,10 +972,10 @@ final class Database {
     /// an imported `work_minutes` of 999999999 would otherwise schedule a tick
     /// that never fires.
     private static let configRanges: [String: ClosedRange<Int>] = [
-        "work_minutes": 1...120,
-        "saved_work_minutes": 1...120,
-        "break_seconds": 20...900,
-        "saved_break_seconds": 20...900,
+        "work_minutes": Rhythm.workRange,
+        "saved_work_minutes": Rhythm.workRange,
+        "break_seconds": Rhythm.breakRange,
+        "saved_break_seconds": Rhythm.breakRange,
         "daily_goal": 1...20,
         "long_break_interval": 2...8,
         "long_break_seconds": 300...1800,
@@ -973,14 +985,14 @@ final class Database {
     ]
 
     private func importConfig(_ config: [String: String]) throws {
-        let excludeKeys: Set<String> = ["timer_phase", "timer_target_time", "timer_paused_remaining", "overtime_active"]
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK else {
             throw ImportError.writeFailed
         }
         defer { sqlite3_finalize(stmt) }
 
-        for (key, rawValue) in config where !excludeKeys.contains(key) {
+        for (key, rawValue) in config where !Self.transientKeys.contains(key) {
+            if key == "day_plan_v1", DayPlan.decode(rawValue) == nil { continue }
             var value = rawValue
             if let range = Self.configRanges[key] {
                 guard let n = Int(rawValue) else { continue }

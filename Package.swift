@@ -13,5 +13,6 @@ let package = Package(
                 .copy("Resources"),
             ]
         ),
+        .testTarget(name: "DayPlanTests", dependencies: ["HealthTick"], path: "Tests/DayPlan"),
     ]
 )

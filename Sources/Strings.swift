@@ -121,10 +121,34 @@ struct L {
     // 原「计划」标签页拆成两个：一屏塞不下计时节奏 + 工作日程，
     // 展开节假日同步后窗口会长到屏幕外（issue #37 的成因之一）
     static var tabRhythm: String { isZh ? "计时" : "Timing" }
+    static var tabDayPlan: String { isZh ? "日计划" : "Day Plan" }
     static var tabSchedule: String { isZh ? "作息" : "Hours" }
     static var tabBreak: String { isZh ? "休息" : "Break" }
     static var tabReminders: String { isZh ? "提醒" : "Reminders" }
     static var tabAbout: String { isZh ? "关于" : "About" }
+
+    // MARK: - Day Plan
+    static var planAdd: String { isZh ? "增加" : "Add" }
+    static var planHint: String {
+        isZh ? "所有工作日共用这份计划。时间范围跟随「作息」中的工作时间，纯灰区域暂停计时。" :
+            "All workdays share this plan. The timeline follows your work hours. Solid gray areas pause the timer."
+    }
+    static var planEmpty: String { isZh ? "没有可用时段，请检查「作息」设置。" : "No time available. Check your Hours settings." }
+    static var planEyeCare: String { isZh ? "护眼模式开启期间暂停使用日计划。" : "Eye care temporarily overrides the day plan." }
+    static var planDrag: String {
+        isZh ? "拖动中间移动整块，拖动左右边缘调整时长。点选斜纹空档可增加工作或休息。" :
+            "Drag the center to move or the edges to resize. Select a striped gap to add work or a break."
+    }
+    static var planWork: String { isZh ? "工作" : "Work" }
+    static var planRest: String { isZh ? "休息" : "Break" }
+    static var planRound: String { isZh ? "仅本轮" : "This round" }
+    static var planGroup: String { isZh ? "整个时段" : "Whole period" }
+    static var planFree: String { isZh ? "计划空档" : "Plan gap" }
+    static var deleteWork: String { isZh ? "删除工作" : "Delete work" }
+    static var deleteRest: String { isZh ? "删除休息" : "Delete break" }
+    static var planUndo: String { isZh ? "撤销" : "Undo" }
+    static var planRedo: String { isZh ? "重做" : "Redo" }
+    static func planRoundNumber(_ n: Int) -> String { isZh ? "第 \(n) 轮" : "Round \(n)" }
 
     // MARK: - Settings - Section headers
     static var sectionApp: String { isZh ? "应用" : "Application" }
@@ -393,8 +417,8 @@ struct L {
             : "After confirming you're back from break, the next work timer starts automatically."
     }
     static var helpFeatures: String { isZh ? "功能说明" : "Features" }
-    static var helpFeatureWorkDuration: String { isZh ? "每轮工作的倒计时时间，范围 1-120 分钟。" : "Work countdown duration per round, range 1-120 minutes." }
-    static var helpFeatureBreakDuration: String { isZh ? "每次休息的倒计时时间，范围 20 秒至 15 分钟。" : "Break countdown duration, range 20 seconds to 15 minutes." }
+    static var helpFeatureWorkDuration: String { isZh ? "每轮工作时长，最短 1 分钟。" : "Work duration per round, starting at 1 minute." }
+    static var helpFeatureBreakDuration: String { isZh ? "每次休息时长，最短 20 秒。" : "Break duration, starting at 20 seconds." }
     static var helpFeatureDailyGoal: String { isZh ? "每天需要完成的休息次数，范围 1-20 次。达标后连续天数 +1。" : "Daily required break count, range 1-20. Meeting the goal adds to your streak." }
     static var helpFeatureBreakPos: String { isZh ? "可选右上角、左上角、屏幕中央（悬浮）或全屏强制。" : "Options: top-right, top-left, center (floating), or fullscreen (forced)." }
     static var helpFeatureBreakPosTitle: String { isZh ? "休息窗口位置" : "Break Window Position" }
