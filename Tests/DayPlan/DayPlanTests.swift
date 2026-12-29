@@ -41,6 +41,129 @@ final class DayPlanTests: XCTestCase {
     private var span: Range<Int> { (window.lowerBound * 60)..<(window.upperBound * 60) }
     private typealias Period = DayPlan.Period
 
+    private func afternoon() -> AppConfig {
+        var config = AppConfig()
+        config.workDays = Set(1...7)
+        config.workHoursEnabled = true
+        config.workStartTime = "13:00"
+        config.workEndTime = "17:00"
+        config.workMinutes = timing.workMinutes
+        config.breakSeconds = timing.breakSeconds
+        return config
+    }
+
+    func testTimingChangeKeepsDeletedGapButRebuildsBothSides() throws {
+        var config = afternoon()
+        var period = Period()
+        let blocks = period.layout(in: span, defaults: timing)
+        period.delete(blocks[4], in: span, defaults: timing)
+        config.dayPlan.periods[780] = period
+        let db = Database(path: ":memory:")
+        db.saveConfig(config)
+        config = db.loadConfig()
+        config.workMinutes = 20
+        config.breakSeconds = 300
+        db.saveConfig(config)
+        let loaded = db.loadConfig()
+        let slots = try XCTUnwrap(loaded.dayPlan.periods[780]).layout(in: span, defaults: loaded.defaultRhythm)
+        XCTAssertEqual(slots.first?.duration, 1200)
+        XCTAssertEqual(loaded.planSlot(at: date(20))?.block?.duration, 300)
+        XCTAssertFalse(slots.contains { $0.start < blocks[4].end && $0.end > blocks[4].start })
+        XCTAssertTrue(slots.contains { $0.start >= blocks[4].end && $0.work && $0.duration == 1200 })
+    }
+
+    func testTimingChangePreservesEditedWorkAndRebuildsItsBreak() throws {
+        var config = afternoon()
+        var period = Period()
+        var items = period.layout(in: span, defaults: timing)
+        Period.resize(&items, index: 4, seconds: 35 * 60, span: span)
+        period.update(items, at: 4, in: span, defaults: timing)
+        config.dayPlan.periods[780] = period
+        let db = Database(path: ":memory:")
+        db.saveConfig(config)
+        config = db.loadConfig()
+        config.workMinutes = 20
+        config.breakSeconds = 420
+        let blocks = try XCTUnwrap(config.dayPlan.periods[780]?.blocks)
+        let i = try XCTUnwrap(blocks.firstIndex { $0.start == items[4].start })
+        XCTAssertEqual(blocks[i].end, items[4].end)
+        XCTAssertEqual(blocks[i + 1].start, items[4].end)
+        XCTAssertEqual(blocks[i + 1].duration, 420)
+        XCTAssertEqual(blocks[i + 1].round, blocks[i].round)
+        XCTAssertEqual(blocks[i + 2].duration, 1200)
+        XCTAssertEqual(blocks.first?.duration, 1200)
+    }
+
+    func testInsertedRestSurvivesRepeatedChangesAndShortensNeighbour() throws {
+        var config = afternoon()
+        var period = Period()
+        let rest = period.layout(in: span, defaults: timing)[1]
+        period.delete(rest, in: span, defaults: timing)
+        period.add(work: false, in: rest.start..<rest.end, span: span, defaults: timing)
+        config.dayPlan.periods[780] = period
+        config.workMinutes = 70
+        config.workMinutes = 25
+        config.breakSeconds = 300
+        XCTAssertEqual(config.planSlot(at: date(30))?.block?.duration, 600)
+        let work = try XCTUnwrap(config.planSlot(at: date(29))?.block)
+        XCTAssertTrue(work.work)
+        XCTAssertEqual(work.start, span.lowerBound + 5 * 60)
+        XCTAssertEqual(work.end, rest.start)
+        XCTAssertEqual(config.planSlot(at: date(40))?.block?.duration, 1500)
+    }
+
+    func testPartialReclaimKeepsRemainingDeletedTime() throws {
+        var config = afternoon()
+        var period = Period()
+        let rest = period.layout(in: span, defaults: timing)[1]
+        period.delete(rest, in: span, defaults: timing)
+        var items = period.layout(in: span, defaults: timing)
+        Period.resize(&items, index: 0, seconds: 34 * 60, span: span)
+        period.update(items, at: 0, in: span, defaults: timing)
+        config.dayPlan.periods[780] = period
+        config.workMinutes = 2
+        config.breakSeconds = 60
+        XCTAssertEqual(config.planSlot(at: date(0))?.until, date(34))
+        XCTAssertNil(config.planSlot(at: date(34))?.block)
+        XCTAssertEqual(config.planSlot(at: date(34))?.until, date(40))
+        XCTAssertEqual(config.planSlot(at: date(40))?.block?.duration, 120)
+    }
+
+    func testMovedBlockStaysPutButPushedNeighbourFollowsDefaults() throws {
+        var config = afternoon()
+        var period = Period()
+        let initial = period.layout(in: span, defaults: timing)
+        period.delete(initial[4], in: span, defaults: timing)
+        var items = period.layout(in: span, defaults: timing)
+        Period.move(&items, index: 0, delta: 5 * 60, span: span)
+        period.update(items, at: 0, in: span, defaults: timing)
+        config.dayPlan.periods[780] = period
+        config.breakSeconds = 120
+        XCTAssertEqual(config.planSlot(at: date(5))?.block, items[0])
+        XCTAssertEqual(config.planSlot(at: date(35))?.block?.duration, 120)
+        let blocks = try XCTUnwrap(config.dayPlan.periods[780]?.blocks)
+        XCTAssertFalse(blocks.contains { $0.start < initial[4].end && $0.end > initial[4].start + 300 })
+    }
+
+    func testLegacySnapshotProtectsEditsAndMissingBreakOnFirstChange() throws {
+        var config = afternoon()
+        var original = Period().layout(in: span, defaults: timing)
+        Period.resize(&original, index: 4, seconds: 35 * 60, span: span)
+        original.remove(at: 1)
+        config.dayPlan.periods[780] = Period(blocks: original, hasDeletions: true)
+        let db = Database(path: ":memory:")
+        db.saveConfig(config)
+        config = db.loadConfig()
+        config.workMinutes = 10
+        config.breakSeconds = 120
+        let blocks = try XCTUnwrap(config.dayPlan.periods[780]?.blocks)
+        XCTAssertTrue(blocks.contains { $0.start == original[3].start && $0.end == original[3].end })
+        XCTAssertNil(config.planSlot(at: date(30))?.block)
+        XCTAssertEqual(config.planSlot(at: date(30))?.until, date(40))
+        XCTAssertEqual(config.planSlot(at: date(40))?.block?.duration, 600)
+        XCTAssertEqual(config.planSlot(at: date(50))?.block?.duration, 120)
+    }
+
     func testGapInsertionKeepsNeighboursAndSurvivesReload() throws {
         var period = Period()
         let before = period.layout(in: span, defaults: timing)

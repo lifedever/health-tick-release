@@ -721,10 +721,10 @@ struct RhythmTab: View {
                                         state.config.breakSeconds = 20
                                         state.config.breakConfirm = false
                                     } else {
-                                        state.config.eyeCareMode = false
                                         state.config.workMinutes = state.config.savedWorkMinutes
                                         state.config.breakSeconds = state.config.savedBreakSeconds
                                         state.config.breakConfirm = state.config.savedBreakConfirm
+                                        state.config.eyeCareMode = false
                                     }
                                     state.restartCurrentPhase()
                                 }

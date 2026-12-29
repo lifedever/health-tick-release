@@ -18,7 +18,7 @@ struct DayPlan: Codable, Equatable {
     var periods: [Int: Period] = [:]  // keyed by the start of the available time window
     var layoutVersion: Int? = 2  // Missing on plans split for the old fixed-width editor.
 
-    struct Block: Codable, Equatable {
+    struct Block: Codable, Hashable {
         var round: Int
         let work: Bool
         var start: Int
@@ -29,9 +29,27 @@ struct DayPlan: Codable, Equatable {
 
     struct Period: Codable, Equatable {
         var rhythm: Rhythm?
-        // Once edited, actual positions are authoritative. Missing blocks stay missing.
         var blocks: [Block]?
         var hasDeletions = false
+
+        struct Edits: Codable, Equatable {
+            var manualStarts: Set<Int> = []
+            var deleted: [Block] = []
+
+            // Only an explicit edit can reclaim deleted time.
+            mutating func reclaim(_ items: [Block]) {
+                guard !deleted.isEmpty else { return }
+                var occupied = IndexSet()
+                for item in items { occupied.insert(integersIn: item.start..<item.end) }
+                deleted = deleted.flatMap { block in
+                    let remaining = IndexSet(integersIn: block.start..<block.end).subtracting(occupied)
+                    return remaining.rangeView.map {
+                        Block(round: block.round, work: block.work, start: $0.lowerBound, end: $0.upperBound)
+                    }
+                }
+            }
+        }
+        var edits: Edits?
 
         fileprivate func valid(from start: Int) -> Bool {
             guard (0..<1440).contains(start), rhythm?.isValid != false else { return false }
@@ -41,12 +59,46 @@ struct DayPlan: Codable, Equatable {
                       block.start < block.end, block.work || block.duration >= 20 else { return false }
                 end = block.end
             }
-            return true
+            return edits?.deleted.allSatisfy { $0.start >= start * 60 && $0.end <= 86400 && $0.start < $0.end } ?? true
+        }
+
+        // Older snapshots have no edit markers. Keep deviations from the original
+        // rhythm and missing intervals, excluding the naturally unfilled tail.
+        private func changes(in span: Range<Int>, defaults: Rhythm) -> Edits {
+            if let edits { return edits }
+            guard let blocks else { return Edits() }
+            let original = Period().layout(in: span, defaults: rhythm ?? defaults)
+            let manual = Set(blocks).subtracting(original)
+            var result = Edits(manualStarts: Set(manual.map(\.start)), deleted: hasDeletions ? original : [])
+            result.reclaim(blocks)
+            return result
         }
 
         mutating func delete(_ selected: Block, in span: Range<Int>, defaults: Rhythm) {
+            var changes = changes(in: span, defaults: defaults)
+            changes.manualStarts.remove(selected.start)
+            changes.deleted.append(selected)
+            edits = changes
             blocks = layout(in: span, defaults: defaults).filter { $0 != selected }
             hasDeletions = true
+        }
+
+        // Only the direct edit is pinned. Previously pinned neighbours keep
+        // their new positions if the shared edge or a push moved them.
+        mutating func update(_ items: [Block], at index: Int, in span: Range<Int>, defaults: Rhythm) {
+            let previous = layout(in: span, defaults: defaults)
+            guard previous != items, previous.count == items.count else { return }
+            var changes = changes(in: span, defaults: defaults)
+            let pinned = changes.manualStarts
+            changes.manualStarts = []
+            for i in items.indices {
+                if i == index || pinned.contains(previous[i].start) {
+                    changes.manualStarts.insert(items[i].start)
+                }
+            }
+            changes.reclaim(items)
+            edits = changes
+            blocks = items
         }
 
         func layout(in span: Range<Int>, defaults: Rhythm) -> [Block] {
@@ -63,6 +115,48 @@ struct DayPlan: Codable, Equatable {
                     Block(round: i, work: false, start: start + work, end: start + length)
                 ]
             }
+        }
+
+        mutating func retime(in span: Range<Int>, from old: Rhythm, to timing: Rhythm) {
+            let changes = changes(in: span, defaults: old)
+            var result = (blocks ?? []).filter { changes.manualStarts.contains($0.start) }
+            let reserved = result + changes.deleted
+            guard !reserved.isEmpty else {
+                self = Period()
+                return
+            }
+            var free = IndexSet(integersIn: span)
+            for block in reserved { free.remove(integersIn: block.start..<block.end) }
+
+            // Retain the other half of a round next to a manual block or a deletion.
+            let restStarts = Set(reserved.filter(\.work).map(\.end))
+            let workEnds = Set(reserved.filter { !$0.work }.map(\.start))
+            let work = timing.workMinutes * 60
+            let rest = timing.breakSeconds
+            for range in free.rangeView {
+                var start = range.lowerBound
+                var end = range.upperBound
+                if restStarts.contains(start), end - start >= rest {
+                    result.append(Block(round: 0, work: false, start: start, end: start + rest))
+                    start += rest
+                }
+                if workEnds.contains(end), end - start >= work {
+                    result.append(Block(round: 0, work: true, start: end - work, end: end))
+                    end -= work
+                }
+                result += Period().layout(in: start..<end, defaults: timing)
+            }
+            result.sort { $0.start < $1.start }
+            var round = -1
+            for i in result.indices {
+                if i == 0 || result[i].work || !result[i - 1].work || result[i - 1].end != result[i].start {
+                    round += 1
+                }
+                result[i].round = round
+            }
+            rhythm = nil
+            edits = changes
+            blocks = result
         }
 
         enum DragPart { case start, body, end }
@@ -91,6 +185,10 @@ struct DayPlan: Codable, Equatable {
             }
             var updated = items
             updated.insert(Block(round: round, work: work, start: gap.lowerBound, end: gap.upperBound), at: i)
+            var changes = changes(in: span, defaults: defaults)
+            changes.manualStarts.insert(gap.lowerBound)
+            changes.reclaim([updated[i]])
+            edits = changes
             blocks = updated
             hasDeletions = true
         }
@@ -141,23 +239,6 @@ struct DayPlan: Codable, Equatable {
                 items[index].end = min(ceiling, block.start + length)
                 if shared { items[neighbour].start = items[index].end }
             }
-        }
-
-        mutating func apply(_ timing: Rhythm, in span: Range<Int>, defaults: Rhythm) {
-            var items = layout(in: span, defaults: defaults)
-            rhythm = timing
-            guard hasDeletions else {
-                blocks = nil
-                return
-            }
-            // Bulk edits also respect deleted intervals. Resize within each occupied run.
-            for i in items.indices.reversed() {
-                let end = items[i].end
-                let next = i + 1 < items.count ? items[i + 1].start : span.upperBound
-                let value = items[i].work ? timing.workMinutes * 60 : timing.breakSeconds
-                Self.resize(&items, index: i, seconds: next > end ? min(items[i].duration, value) : value, span: span)
-            }
-            blocks = items
         }
     }
 
@@ -232,6 +313,15 @@ struct DayPlan: Codable, Equatable {
 extension AppConfig {
     var defaultRhythm: Rhythm {
         Rhythm(workMinutes: max(1, workMinutes), breakSeconds: max(20, breakSeconds))
+    }
+
+    mutating func retimePlan(from old: Rhythm) {
+        guard !eyeCareMode, !dayPlan.periods.isEmpty, old != defaultRhythm else { return }
+        let timing = defaultRhythm
+        for window in planWindows {
+            let span = window.lowerBound * 60..<window.upperBound * 60
+            dayPlan.periods[window.lowerBound]?.retime(in: span, from: old, to: timing)
+        }
     }
 
     // An overnight shift starts in the evening, before its post-midnight hours.

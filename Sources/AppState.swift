@@ -168,8 +168,12 @@ func keyCodeToString(_ keyCode: UInt16) -> String {
 }
 
 struct AppConfig: Equatable {
-    var workMinutes: Int = 60
-    var breakSeconds: Int = 120            // 默认 2 分钟 = 120 秒
+    var workMinutes: Int = 60 {
+        didSet { retimePlan(from: Rhythm(workMinutes: max(1, oldValue), breakSeconds: max(20, breakSeconds))) }
+    }
+    var breakSeconds: Int = 120 {
+        didSet { retimePlan(from: Rhythm(workMinutes: max(1, workMinutes), breakSeconds: max(20, oldValue))) }
+    }
     var dayPlan = DayPlan()
     var eyeCareMode: Bool = false
     var savedWorkMinutes: Int = 60
@@ -1253,7 +1257,7 @@ final class AppState {
             Self.applyAppearance(newConfig.appearance)
         }
 
-        if suppressNextRestartPrompt {
+        if suppressNextRestartPrompt || planSlot != nil {
             suppressNextRestartPrompt = false
             restartPromptTimer?.invalidate()
         } else if !isInQuietHours &&
@@ -1294,7 +1298,9 @@ final class AppState {
         let now = Date()
         let next = config.planSlot(at: now)
         guard next != nil || planSlot != nil else { return }
-        if next?.block == planSlot?.block, next?.until == planSlot?.until {
+        // Earlier rounds may be renumbered without changing the active interval.
+        if next?.block?.work == planSlot?.block?.work, next?.block?.start == planSlot?.block?.start,
+           next?.until == planSlot?.until {
             planSlot = next
         } else {
             resumePlan(at: now)

@@ -55,22 +55,22 @@ struct DayPlanTab: View {
 
 private struct DayPlanEditor: View {
     typealias Period = DayPlan.Period
-    typealias Edit = (span: Range<Int>, index: Int, before: Period, after: Period)
+    typealias Snapshot = (plan: DayPlan, span: Range<Int>, index: Int, gap: Range<Int>?)
     let hours: [Range<Int>]
     let spans: [Range<Int>]
     let defaults: Rhythm
     @Binding var plan: DayPlan
     @State var span: Range<Int>
     @State private var draft: Period?
-    @State private var undo: [Edit] = []
-    @State private var redo: [Edit] = []
+    @State private var undo: [Snapshot] = []
+    @State private var redo: [Snapshot] = []
     @State private var index = 0
     @State private var gap: Range<Int>?
-    @State private var wholeGroup = false
     @State private var dragPart: Period.DragPart?
 
     private var period: Period { draft ?? saved }
     private var saved: Period { plan.periods[span.lowerBound / 60] ?? Period() }
+    private var snapshot: Snapshot { (plan, span, index, gap) }
 
     var body: some View {
         let layouts = spans.map { range in
@@ -90,7 +90,8 @@ private struct DayPlanEditor: View {
                 Image(systemName: "square.dashed").foregroundStyle(.secondary)
                 Text(L.planFree)
                 Spacer()
-                history
+                history(at: selected?.start ?? gap?.lowerBound ?? span.lowerBound)
+                    .disabled(draft != nil)
             }
             .controlSize(.small)
             timeline(layouts.flatMap { $0 }, selected)
@@ -101,20 +102,28 @@ private struct DayPlanEditor: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var history: some View {
+    private func history(at second: Int) -> some View {
         HStack {
+            Button(L.planRestoreDefaults, systemImage: "arrow.counterclockwise") {
+                recordUndo()
+                plan = DayPlan()
+                let items = Period().layout(in: span, defaults: defaults)
+                index = items.firstIndex { ($0.start..<$0.end).contains(second) } ?? 0
+                gap = Period.gap(at: second, in: items, span: span)
+            }
+            .disabled(plan.periods.values.allSatisfy { $0 == Period() })
             Button(L.planUndo, systemImage: "arrow.uturn.backward") {
-                if let edit = undo.popLast() {
-                    redo.append(edit)
-                    restore(edit, to: edit.before)
+                if let previous = undo.popLast() {
+                    redo.append(snapshot)
+                    restore(previous)
                 }
             }
             .disabled(undo.isEmpty)
             .keyboardShortcut("z")
             Button(L.planRedo, systemImage: "arrow.uturn.forward") {
-                if let edit = redo.popLast() {
-                    undo.append(edit)
-                    restore(edit, to: edit.after)
+                if let next = redo.popLast() {
+                    undo.append(snapshot)
+                    restore(next)
                 }
             }
             .disabled(redo.isEmpty)
@@ -122,18 +131,20 @@ private struct DayPlanEditor: View {
         }
     }
 
-    private func restore(_ edit: Edit, to period: Period) {
-        span = edit.span
-        plan.periods[edit.span.lowerBound / 60] = period
-        let items = period.layout(in: edit.span, defaults: defaults)
-        index = min(edit.index, max(0, items.count - 1))
-        gap = items.isEmpty ? edit.span : nil
-        wholeGroup = false
+    private func recordUndo() {
+        undo.append(snapshot)
+        redo.removeAll()
+    }
+
+    private func restore(_ state: Snapshot) {
+        plan = state.plan
+        span = state.span
+        index = state.index
+        gap = state.gap
     }
 
     private func controls(_ items: [DayPlan.Block], _ selected: DayPlan.Block?, priorRounds: Int) -> some View {
-        let rhythm = period.rhythm ?? defaults
-        return VStack(spacing: 12) {
+        VStack(spacing: 12) {
             Text(L.planDrag)
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,32 +166,24 @@ private struct DayPlanEditor: View {
                     }
                     .fixedSize()
                     .controlSize(.small)
-                } else if let selected, !wholeGroup {
+                } else if let selected {
                     Text(L.planRoundNumber(priorRounds + Set(items.prefix(index + 1).map(\.round)).count))
                     Button(selected.work ? L.deleteWork : L.deleteRest, systemImage: "trash", role: .destructive) {
                         var copy = saved
                         copy.delete(selected, in: span, defaults: defaults)
                         draft = copy
-                        gap = Period.gap(at: selected.start, in: copy.blocks ?? [], span: span)
                         commit()
+                        gap = Period.gap(at: selected.start, in: copy.blocks ?? [], span: span)
                     }
                     .controlSize(.small)
                 } else {
                     Text("\(clock(span.lowerBound))–\(clock(span.upperBound))")
                 }
                 Spacer()
-                Picker("", selection: $wholeGroup) {
-                    Text(L.planRound).tag(false)
-                    Text(L.planGroup).tag(true)
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 218)
-                .disabled(gap != nil)
             }
             ForEach([true, false], id: \.self) { work in
-                let match = items.first { $0.round == selected?.round && $0.work == work }
-                let standard = work ? rhythm.workMinutes * 60 : rhythm.breakSeconds
-                let value = wholeGroup ? standard : match?.duration
-                durationRow(work: work, value: value, items: items, match: match)
+                let match = items.firstIndex { $0.round == selected?.round && $0.work == work }
+                durationRow(work: work, items: items, match: match)
             }
         }
     }
@@ -190,28 +193,35 @@ private struct DayPlanEditor: View {
         copy.add(work: work, in: gap, span: span, defaults: defaults)
         guard copy != saved else { return }
         draft = copy
+        commit()
         index = items.prefix { $0.end <= gap.lowerBound }.count
         self.gap = nil
-        commit()
     }
 
-    private func durationRow(work: Bool, value: Int?, items: [DayPlan.Block], match: DayPlan.Block?) -> some View {
-        let lower = work ? min(60, value ?? 60) : 20
-        let upper: Int
-        if !wholeGroup, let match, let i = items.firstIndex(of: match) {
+    private func durationRow(work: Bool, items: [DayPlan.Block], match: Int?) -> some View {
+        let value = match.map { items[$0].duration }
+        let lower = match.map { items[$0].minimum } ?? (work ? 60 : 20)
+        let upper = match.map { i in
             var expanded = items
             Period.resize(&expanded, index: i, seconds: span.count, span: span)
-            upper = expanded[i].duration
-        } else {
-            let timing = saved.rhythm ?? defaults
-            upper = span.count - (work ? timing.breakSeconds : timing.workMinutes * 60)
+            return expanded[i].duration
+        } ?? lower
+        func resize(_ seconds: Int) {
+            guard let match else { return }
+            var copy = saved
+            var blocks = copy.layout(in: span, defaults: defaults)
+            guard blocks.indices.contains(match) else { return }
+            Period.resize(&blocks, index: match, seconds: seconds, span: span)
+            copy.update(blocks, at: match, in: span, defaults: defaults)
+            index = match
+            draft = copy
         }
         let increment = work ? 60 : 10
         let label = work ? L.workDuration : L.breakDuration
         let seconds = value ?? lower
         let binding = Binding<Double>(get: { Double(seconds) }, set: { newValue in
             let ticks = Int(((newValue - Double(lower)) / Double(increment)).rounded())
-            resize(work: work, value: min(upper, lower + ticks * increment))
+            resize(min(upper, lower + ticks * increment))
         })
         return HStack {
             Text(label).frame(width: 102, alignment: .leading)
@@ -222,10 +232,10 @@ private struct DayPlanEditor: View {
             Text(value.map(L.formatBreakDuration) ?? "—")
                 .frame(width: 92, alignment: .trailing)
             Stepper(label, onIncrement: seconds < upper ? {
-                resize(work: work, value: min(upper, seconds + increment))
+                resize(min(upper, seconds + increment))
                 commit()
             } : nil, onDecrement: seconds > lower ? {
-                resize(work: work, value: max(lower, seconds - increment))
+                resize(max(lower, seconds - increment))
                 commit()
             } : nil).labelsHidden()
         }
@@ -351,11 +361,9 @@ private struct DayPlanEditor: View {
                     if target == span, point.y >= 99, gap == nil, items.indices.contains(index),
                        abs(axis.x(items[index].start) - point.x) <= 6 || abs(axis.x(items[index].end) - point.x) <= 6 {
                         let block = items[index]
-                        wholeGroup = false
                         dragPart = point.x - axis.x(block.start) < axis.x(block.end) - point.x ? .start : .end
                     } else {
                         guard point.y < 103, target.contains(second) else { return }
-                        wholeGroup = false
                         span = target
                         if let empty = Period.gap(at: second, in: items, span: target) {
                             gap = empty
@@ -386,7 +394,7 @@ private struct DayPlanEditor: View {
                     Period.resize(&updated, index: index, seconds: value, span: target, left: dragPart == .start)
                 }
                 var copy = original
-                if updated != items { copy.blocks = updated }
+                copy.update(updated, at: index, in: target, defaults: defaults)
                 draft = copy
             }
             .onEnded { _ in
@@ -395,34 +403,10 @@ private struct DayPlanEditor: View {
             }
     }
 
-    private func resize(work: Bool, value: Int) {
-        var copy = saved
-        var items = saved.layout(in: span, defaults: defaults)
-        if wholeGroup {
-            var rhythm = copy.rhythm ?? defaults
-            if work {
-                rhythm.workMinutes = value / 60
-            } else {
-                rhythm.breakSeconds = value
-            }
-            copy.apply(rhythm, in: span, defaults: defaults)
-            index = 0
-        } else {
-            guard items.indices.contains(index) else { return }
-            let round = items[index].round
-            guard let i = items.firstIndex(where: { $0.work == work && $0.round == round }) else { return }
-            Period.resize(&items, index: i, seconds: value, span: span)
-            copy.blocks = items
-            index = i
-        }
-        draft = copy
-    }
-
     private func commit() {
         defer { draft = nil }
         guard let draft, draft != saved else { return }
-        undo.append((span, index, saved, draft))
-        redo.removeAll()
+        recordUndo()
         plan.periods[span.lowerBound / 60] = draft
     }
 }

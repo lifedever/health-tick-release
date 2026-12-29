@@ -141,11 +141,10 @@ struct L {
     }
     static var planWork: String { isZh ? "工作" : "Work" }
     static var planRest: String { isZh ? "休息" : "Break" }
-    static var planRound: String { isZh ? "仅本轮" : "This round" }
-    static var planGroup: String { isZh ? "整个时段" : "Whole period" }
     static var planFree: String { isZh ? "计划空档" : "Plan gap" }
     static var deleteWork: String { isZh ? "删除工作" : "Delete work" }
     static var deleteRest: String { isZh ? "删除休息" : "Delete break" }
+    static var planRestoreDefaults: String { isZh ? "恢复默认" : "Restore Defaults" }
     static var planUndo: String { isZh ? "撤销" : "Undo" }
     static var planRedo: String { isZh ? "重做" : "Redo" }
     static func planRoundNumber(_ n: Int) -> String { isZh ? "第 \(n) 轮" : "Round \(n)" }
