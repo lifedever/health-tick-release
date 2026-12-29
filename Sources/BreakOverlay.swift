@@ -770,8 +770,7 @@ final class BreakOverlayManager {
 
     /// SwiftUI builds the MenuBarExtra panel lazily on its FIRST presentation:
     /// until the user clicks the icon once, the NSPanel object doesn't exist,
-    /// pinMenuPanel has nothing to order front, and a menuWindow-mode alert in
-    /// a fresh session is invisible (probe log 2026-07-06). Warm it up at
+    /// so pinMenuPanel would need the temporary MenuView. Warm it up at
     /// launch: performClick the status button once with the panel forced
     /// transparent, then dismiss through the system path — the system creates
     /// the panel, books a clean presented→dismissed cycle, and the user sees
@@ -837,8 +836,8 @@ final class BreakOverlayManager {
     /// StatusItemLocator grabbed from inside the label view. Fallback: scan
     /// NSApp.windows for the status-bar window class — menu-bar managers
     /// (iBar) can detach the icon in ways that keep the grabber from ever
-    /// seeing a window. performClick works either way: the action fires
-    /// in-process regardless of where the window is.
+    /// seeing a window. The button also supplies the icon frame when
+    /// performClick cannot materialize the panel (#36).
     private func statusItemButton() -> NSButton? {
         func findButton(in v: NSView) -> NSButton? {
             if let b = v as? NSButton { return b }
@@ -864,20 +863,42 @@ final class BreakOverlayManager {
 
     private var menuPinTimer: Timer?
 
-    /// Pin the SYSTEM MenuBarExtra panel: order it front (no activation, no
-    /// key focus) and repair its frame to the content's fitting size.
-    /// The main-window popup is always the REAL panel — never a look-alike
-    /// floating card (issue #24: users want the panel itself). If the panel
-    /// object doesn't exist yet (fresh launch, icon never clicked), the alert
-    /// sound + status icon carry the reminder and the watchdog pins the panel
-    /// the moment it materializes.
-    func pinMenuPanel() {
-        for w in windows { w.orderOut(nil) }
+    /// Keep the real MenuBarExtra preferred (#24). On a cold launch the
+    /// status button can ignore performClick (#36). Host the same MenuView
+    /// under the icon until the system can actually display its own panel.
+    private func showMenuFallbackIfNeeded() {
+        guard windows.isEmpty else { return }
+        Probe.log("menuWindow: hosting MenuView until the system panel appears")
+        createFloating(position: .menuWindow)
+    }
+
+    // A warm-up panel can be on screen but deliberately transparent. A
+    // zero-size window also appears in the WindowServer list on macOS 27.
+    nonisolated static func menuPanelHasContent(alpha: CGFloat, size: CGSize) -> Bool {
+        alpha > 0 && size.width > 0 && size.height > 0
+    }
+
+    private func finishMenuHandoff(to panel: NSPanel) {
+        guard Self.menuPanelHasContent(alpha: panel.alphaValue, size: panel.frame.size) else { return }
+        retireMenuFallback()
+    }
+
+    private func retireMenuFallback() {
+        guard currentPosition == .menuWindow, !windows.isEmpty else { return }
+        for window in windows { window.orderOut(nil) }
         windows.removeAll()
+        Probe.log("menuWindow: removed temporary MenuView")
+    }
+
+    func pinMenuPanel() {
+        if currentPosition != .menuWindow {
+            for window in windows { window.orderOut(nil) }
+            windows.removeAll()
+        }
         currentPosition = .menuWindow
         startMenuWatchdog()
         guard let panel = findMenuBarPanel(includeHidden: true) else {
-            Probe.log("pinMenuPanel: panel NOT FOUND (not created yet) — watchdog waiting")
+            showMenuFallbackIfNeeded()
             return
         }
         Probe.log("pinMenuPanel: panel found visible=\(panel.isVisible) onSpace=\(panel.isOnActiveSpace) frame=\(panel.frame)")
@@ -915,6 +936,7 @@ final class BreakOverlayManager {
     /// causes on macOS 26 is healed by the noteSystemMenuPanelOpened repair.
     func dismissMenuPanel(force: Bool = false) {
         unpinMenuPanel()
+        retireMenuFallback()
         guard let panel = findMenuBarPanel(), panel.isVisible else {
             Probe.log("dismissMenuPanel(force=\(force)): panel not visible, no-op")
             return
@@ -999,9 +1021,9 @@ final class BreakOverlayManager {
     }
 
     private func ensureMenuPanelVisible() {
-        guard shouldKeepMenuPanelPinned else { return }
+        guard currentPosition == .menuWindow, shouldKeepMenuPanelPinned else { return }
         guard let panel = findMenuBarPanel(includeHidden: true) else {
-            Probe.log("watchdog: panel still not created")
+            showMenuFallbackIfNeeded()
             return
         }
         // Three ledgers must agree (issue #25 and its 2026-07-07 sequel):
@@ -1010,7 +1032,10 @@ final class BreakOverlayManager {
         // AppKit still books it visible+onSpace — the user sees nothing and
         // the two cheap checks pass forever.
         let appKitOK = panel.isVisible && panel.isOnActiveSpace
-        if appKitOK && isOnScreenPerWindowServer(panel) { return }
+        if appKitOK && isOnScreenPerWindowServer(panel) {
+            finishMenuHandoff(to: panel)
+            return
+        }
         Probe.log("watchdog: re-front (visible=\(panel.isVisible) onSpace=\(panel.isOnActiveSpace) server=\(isOnScreenPerWindowServer(panel)))")
         if appKitOK {
             // Poisoned state: AppKit thinks the panel is up, so a plain
@@ -1103,7 +1128,19 @@ final class BreakOverlayManager {
         lastRepairSetSize = nil
     }
 
+    nonisolated static func menuFallbackFrame(_ frame: CGRect, contentHeight: CGFloat) -> CGRect? {
+        let height = ceil(contentHeight)
+        guard height > 0, height != frame.height else { return nil }
+        return CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+    }
+
     func noteMenuContentSize(_ size: CGSize) {
+        // With automatic sizing disabled, AppKit can report a zero fittingSize.
+        // Use the actual SwiftUI measurement and keep the top edge fixed.
+        if currentPosition == .menuWindow, let window = windows.first,
+           let frame = Self.menuFallbackFrame(window.frame, contentHeight: size.height) {
+            window.setFrame(frame, display: true)
+        }
         lastMenuContentSize = size
         lastMenuSizeReportAt = Date()
         Probe.log("noteMenuContentSize: reported=\(size)")
@@ -1290,6 +1327,10 @@ final class BreakOverlayManager {
                 panel.collectionBehavior.insert(.moveToActiveSpace)
                 panel.orderFrontRegardless()
             }
+            if self.currentPosition == .menuWindow, !self.windows.isEmpty,
+               panel.isOnActiveSpace, self.isOnScreenPerWindowServer(panel) {
+                self.finishMenuHandoff(to: panel)
+            }
             MenuPanelAnchor.lastFrame = panel.frame
             // Frame repair on system presentations. NOTE (probe 2026-07-21):
             // this hook only fires when the SYSTEM presents the panel (user
@@ -1303,9 +1344,10 @@ final class BreakOverlayManager {
     /// Screen-coordinate frame of this app's status-bar icon, captured from
     /// the label view's own host window (see StatusItemLocator). Off-screen
     /// frames (icon hidden by menu-bar managers) are rejected by callers via
-    /// the on-screen midX check.
+    /// the on-screen midX check. On macOS 27 the label may never attach
+    /// to a window, but the status button still has the icon frame.
     private func statusItemIconFrame() -> NSRect? {
-        guard let w = StatusItemLocator.window, w.frame.width > 0 else { return nil }
+        guard let w = StatusItemLocator.window ?? statusItemButton()?.window, w.frame.width > 0 else { return nil }
         return w.frame
     }
 
@@ -1430,7 +1472,7 @@ final class BreakOverlayManager {
             // same content (MenuView with quit button / header banners), anchored
             // under the status icon. Other positions keep the bare break card.
             let inner: AnyView = position == .menuWindow
-                ? AnyView(MenuView())
+                ? AnyView(MenuView().fixedSize())
                 : AnyView(BreakCardView())
             let cardView = inner
                 .background(VisualEffectBackground())
@@ -1438,7 +1480,9 @@ final class BreakOverlayManager {
                 .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
                 .environment(state)
 
-            let hostingView = AutoResizingHostingView(rootView: cardView)
+            let hostingView = position == .menuWindow
+                ? NSHostingView(rootView: cardView)
+                : AutoResizingHostingView(rootView: cardView)
             let fitted = hostingView.fittingSize
             let pw = ceil(fitted.width)
             let ph = ceil(fitted.height)
@@ -1499,6 +1543,7 @@ final class BreakOverlayManager {
             }
             p.appearance = NSApp?.appearance ?? NSApp?.effectiveAppearance
 
+            if position == .menuWindow { hostingView.sizingOptions = [] }
             hostingView.frame = NSMakeRect(0, 0, pw, ph)
             hostingView.autoresizingMask = [.width, .height]
             hostingView.wantsLayer = true
