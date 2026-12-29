@@ -220,7 +220,7 @@ struct L {
     static var laterAction: String { isZh ? "稍后再说" : "Later" }
     static var exportData: String { isZh ? "导出数据" : "Export Data" }
     static var exportAction: String { isZh ? "导出" : "Export" }
-    static var exportDataDesc: String { isZh ? "导出所有打卡记录和设置" : "Export all records and settings" }
+    static var exportDataDesc: String { isZh ? "导出休息记录、专注记录和设置，不含上班打卡时间" : "Export breaks, focus sessions and settings, excluding clock-in times" }
     static var exportSuccess: String { isZh ? "数据导出成功" : "Data exported successfully" }
     static var exportFailed: String { isZh ? "导出失败" : "Export failed" }
     static var passwordEmpty: String { isZh ? "密码不能为空" : "Password cannot be empty" }
@@ -624,10 +624,25 @@ struct L {
 
     // MARK: - Off-Work Summary
     static var offWorkSummaryLabel: String { isZh ? "下班提醒" : "Off-Work Reminder" }
-    static var offWorkSummaryHelp: String { isZh ? "到达下班时间时，弹出今日工作汇总，提醒你收工。仅在开启「工作时间」时生效。" : "When work hours end, show a summary of today's work to remind you to wrap up. Only active when Work Hours is on." }
-    static var offWorkSummaryTitle: String { isZh ? "工作时间结束了" : "Work Hours Are Over" }
-    static func offWorkSummaryStats(_ minutes: Int, _ breaks: Int) -> String {
-        isZh ? "今天专注工作 \(formatWorkTime(minutes))，完成 \(breaks) 次休息" : "Focused for \(formatWorkTime(minutes)) today · \(breaks) breaks"
+    static var offWorkSummaryHelp: String {
+        isZh ? "每天首次检测到键盘或鼠标操作时，自动打卡。工作日从打卡起计时，满设定时长后提醒下班，午休也计入时长。仅在本机保存打卡时间，不记录输入内容。"
+            : "Your first keyboard or mouse activity each day clocks you in. On workdays, the reminder follows the duration you set, including breaks. Only the time is saved locally. No input content is recorded."
+    }
+    static var unitHours: String { isZh ? "小时" : "hr" }
+    static var enableOffWork: String { isZh ? "开启提醒" : "Enable Reminder" }
+    static var saveWorkDuration: String { isZh ? "保存" : "Save" }
+    static var waitingForWorkInput: String { isZh ? "等待首次键盘或鼠标操作" : "Waiting for keyboard or mouse activity" }
+    static func workCheckInStatus(_ start: String, _ end: String, nextDay: Bool, workDay: Bool) -> String {
+        if isZh {
+            let reminder = workDay ? "预计下班 \(nextDay ? "次日 " : "")\(end)" : "非工作日，不提醒"
+            return "今日打卡 \(start) · \(reminder)"
+        }
+        let reminder = workDay ? "Off work \(nextDay ? "tomorrow " : "")\(end)" : "Day off, no reminder"
+        return "Clocked in \(start) · \(reminder)"
+    }
+    static var offWorkSummaryTitle: String { isZh ? "到下班时间了" : "Time to Wrap Up" }
+    static func offWorkSummaryStats(_ minutes: Int, _ breaks: Int, isToday: Bool) -> String {
+        isZh ? "\(isToday ? "今天" : "昨天")专注工作 \(formatWorkTime(minutes))，完成 \(breaks) 次休息" : "Focused for \(formatWorkTime(minutes)) \(isToday ? "today" : "yesterday") · \(breaks) breaks"
     }
     static var offWorkSummaryFooter: String { isZh ? "辛苦了，注意休息 🌇" : "Great work — time to rest 🌇" }
     static var offWorkSummaryDismiss: String { isZh ? "知道了" : "Got it" }

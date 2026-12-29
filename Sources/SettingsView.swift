@@ -153,7 +153,7 @@ private func dateFromHHmm(_ str: String) -> Date {
     return Calendar.current.date(from: comps) ?? Date()
 }
 
-private func hhmmFromDate(_ date: Date) -> String {
+func hhmmFromDate(_ date: Date) -> String {
     let cal = Calendar.current
     let h = cal.component(.hour, from: date)
     let m = cal.component(.minute, from: date)
@@ -810,7 +810,6 @@ struct ScheduleTab: View {
     @State private var showQuietHelp = false
     @State private var expandedQuietId: UUID? = nil
     @State private var showWorkHoursHelp = false
-    @State private var showOffWorkHelp = false
     @State private var isSyncingHolidays = false
     @State private var holidaySyncError: String?
     @State private var holidaySyncSuccess = false
@@ -1002,32 +1001,10 @@ struct ScheduleTab: View {
                             .padding(.leading, rowContentInset)
                             .padding(.trailing, 14)
 
-                            HStack(spacing: 6) {
-                                Text(L.offWorkSummaryLabel)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Button {
-                                    showOffWorkHelp.toggle()
-                                } label: {
-                                    Image(systemName: "questionmark.circle")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .buttonStyle(.borderless)
-                                .popover(isPresented: $showOffWorkHelp) {
-                                    Text(L.offWorkSummaryHelp)
-                                        .font(.callout)
-                                        .padding(12)
-                                        .frame(width: 260)
-                                }
-                                Spacer()
-                                Toggle("", isOn: $state.config.offWorkSummaryEnabled)
-                                    .labelsHidden()
-                                    .toggleStyle(.switch)
-                                    .tint(.green)
-                            }
-                            .padding(.leading, rowContentInset)
-                            .padding(.trailing, 14)
+                            OffWorkReminderSettings()
+                                .padding(.leading, rowContentInset)
+                                .padding(.trailing, 14)
+                                .padding(.bottom, 6)
                         }
                     }
                     .padding(.vertical, 4)

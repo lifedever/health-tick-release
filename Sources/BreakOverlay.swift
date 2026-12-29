@@ -226,7 +226,7 @@ struct BreakCardView: View {
                 .foregroundStyle(.primary)
                 .padding(.top, 12)
 
-            Text(L.offWorkSummaryStats(summary.workMinutes, summary.breakCount))
+            Text(L.offWorkSummaryStats(summary.workMinutes, summary.breakCount, isToday: summary.isToday))
                 .font(.system(size: fullscreen ? 16 : 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1506,7 +1506,7 @@ final class BreakOverlayManager {
             hostingView.layer?.masksToBounds = true
             p.contentView = hostingView
 
-            if position == .menuWindow || appState?.phase == .alerting {
+            if position == .menuWindow || appState?.phase == .alerting || appState?.offWorkSummary != nil {
                 // Never touch keyboard focus for the auto-popup — buttons
                 // work on plain clicks; the quick-confirm shortcut is global.
                 // Same rule for the alert card in any position: it pops up

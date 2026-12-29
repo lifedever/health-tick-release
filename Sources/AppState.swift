@@ -201,7 +201,9 @@ struct AppConfig: Equatable {
     var workHoursEnabled: Bool = false
     var workStartTime: String = "09:00"
     var workEndTime: String = "18:00"
-    var offWorkSummaryEnabled: Bool = false   // 工作时间结束时弹出收工汇总（依赖 workHoursEnabled）
+    var offWorkSummaryEnabled: Bool = false
+    var offWorkDurationMinutes = 8 * 60
+    var tracksWorkStart: Bool { workHoursEnabled && offWorkSummaryEnabled }
     var shortcutEnabled: Bool = false
     var autoPauseOnGoal: Bool = false
     var longBreakEnabled: Bool = false
@@ -280,13 +282,20 @@ enum AppPhase: String {
 struct OffWorkSummaryData: Equatable {
     let workMinutes: Int
     let breakCount: Int
+    let isToday: Bool
 }
 
 @MainActor
 @Observable
 final class AppState {
     var config: AppConfig {
-        didSet { scheduleAutoSave() }
+        didSet {
+            scheduleAutoSave()
+            if config.tracksWorkStart != oldValue.tracksWorkStart ||
+                config.offWorkDurationMinutes != oldValue.offWorkDurationMinutes {
+                refreshOffWorkSchedule()
+            }
+        }
     }
     var phase: AppPhase = .working {
         didSet { setupShortcutMonitors() }
@@ -359,12 +368,10 @@ final class AppState {
     private var quietCheckTimer: Timer?
     private var quietCountdownTimer: Timer?
     private var autoQuietPaused: Bool = false
-    /// Tracks whether the work-hours window was outside-of-hours on the previous quiet check.
-    /// nil = baseline not yet established (first check after launch) → never fires, so launching
-    /// the app after work hours doesn't replay a stale off-work summary.
-    private var lastOutsideWorkActive: Bool?
-    /// "yyyy-MM-dd" of the day the off-work summary was last shown — dedups to once per day.
-    private var offWorkSummaryShownDate: String?
+    private var offWorkSchedule: OffWorkSchedule?
+    var todayWorkStart: Date? { offWorkSchedule?.todayStart }
+    private let workInput = WorkInput()
+    private var offWorkDeadlineTimer: Timer?
     private var offWorkSummaryTimer: Timer?
     private var lastActiveDate: String = Database.todayString()
     private var lastWorkMinutesRefresh: Date = .distantPast
@@ -440,12 +447,20 @@ final class AppState {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.config.dayPlan != self.lastSavedConfig?.dayPlan { self.db.saveConfig(self.config) }
+                if self.config != self.lastSavedConfig { self.db.saveConfig(self.config) }
+                self.workInput.stop()
                 if let sid = self.currentSessionId {
                     self.db.endWork(sessionId: sid)
                     self.currentSessionId = nil
                 }
                 self.saveTimerState()
+            }
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.config.tracksWorkStart else { return }
+                self.workInput.prepareForSleep()
             }
         }
 
@@ -1315,6 +1330,8 @@ final class AppState {
     /// after a reset that is supposed to zero everything.
     func resetAllRecords() {
         db.resetAllData()
+        clearOffWorkSchedule()
+        refreshOffWorkSchedule()
         currentSessionId = nil
         completedCycles = 0
         refreshStats()
@@ -1512,6 +1529,7 @@ final class AppState {
     /// All previous state (timers, sessions, overlays, quiet hours) is wiped.
     private func handleDayChange() {
         lastActiveDate = Database.todayString()
+        dismissOffWorkSummary()
 
         // 1. Stop all timers
         timer?.invalidate()
@@ -1616,16 +1634,6 @@ final class AppState {
     private func checkQuietHours() {
         let activeReasons = currentActiveQuietReasons()
 
-        // Off-work summary: detect the false→true edge of "outside_work_hours" (the work-hours
-        // window just ended). The edge is read from the raw reasons (not skipped), so it still
-        // fires once at the boundary even if the user later enters overtime. The first check
-        // after launch only establishes the baseline (nil) and never fires. Actual presentation
-        // is deferred to the end of this method so the quiet-transition's overlay hide() runs
-        // first and doesn't clobber a freshly-shown floating summary.
-        let outsideNow = activeReasons.contains("outside_work_hours")
-        let workJustEnded = (lastOutsideWorkActive == false) && outsideNow
-        lastOutsideWorkActive = outsideNow
-
         // Remove skipped reasons that are no longer active (the period ended)
         skippedQuietReasons = skippedQuietReasons.intersection(activeReasons)
 
@@ -1693,26 +1701,69 @@ final class AppState {
             updateQuietRemaining()
         }
 
-        if workJustEnded {
-            maybeShowOffWorkSummary()
-        }
+        // Present after any quiet-hours transition has finished closing break windows.
+        refreshOffWorkSchedule()
     }
 
     // MARK: - Off-Work Summary
 
-    /// Fire the end-of-work summary if enabled, on a work day, and not already shown today.
-    /// Presented through the same popup dispatch the break reminder uses (honors `breakPosition`).
-    private func maybeShowOffWorkSummary() {
-        guard config.offWorkSummaryEnabled, config.workHoursEnabled else { return }
-        guard config.isWorkDay(at: Date()) else { return }
-        let today = Database.todayString()
-        guard offWorkSummaryShownDate != today else { return }
-        offWorkSummaryShownDate = today
+    private func clearOffWorkSchedule() {
+        workInput.stop()
+        offWorkDeadlineTimer?.invalidate()
+        offWorkDeadlineTimer = nil
+        offWorkSchedule = nil
+        dismissOffWorkSummary()
+    }
 
-        // The work session is flushed (db.endWork) earlier in checkQuietHours, so todayWorkMinutes
-        // is already refreshed below from the DB. Read it fresh to be safe.
-        let workMinutes = db.todayWorkMinutes() + currentSessionWorkMinutes
-        offWorkSummary = OffWorkSummaryData(workMinutes: workMinutes, breakCount: todayDone)
+    private func refreshOffWorkSchedule() {
+        guard config.tracksWorkStart else {
+            if offWorkSchedule != nil { clearOffWorkSchedule() }
+            return
+        }
+        let now = Date()
+        if offWorkSchedule?.day.start != Calendar.current.startOfDay(for: now) {
+            let enabledAt = offWorkSchedule?.enabledAt
+            clearOffWorkSchedule()
+            offWorkSchedule = OffWorkSchedule(db: db, now: now, enabledAt: enabledAt)
+        }
+        if let schedule = offWorkSchedule, schedule.todayStart == nil, !workInput.isListening {
+            workInput.start(since: max(schedule.day.start, schedule.enabledAt)) { [weak self] input in
+                guard let self else { return true }
+                self.offWorkSchedule?.recordInput(at: input)
+                guard self.todayWorkStart != nil else { return false }
+                self.refreshOffWorkSchedule()
+                return true
+            }
+        }
+
+        if !isPreview, let start = offWorkSchedule?.claimDueReminder(at: now, config: config) {
+            showOffWorkSummary(for: start)
+        }
+        guard let schedule = offWorkSchedule else { return }
+        let next = schedule.nextReminder(config: config)?.deadline
+        let fire = min(next ?? schedule.day.end, schedule.day.end)
+        guard fire > now, offWorkDeadlineTimer?.fireDate != fire else { return }
+        offWorkDeadlineTimer?.invalidate()
+        let timer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.offWorkDeadlineTimer = nil
+                self?.checkDayChange()
+                self?.checkQuietHours()
+            }
+        }
+        offWorkDeadlineTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func showOffWorkSummary(for start: Date) {
+        let isToday = Calendar.current.isDateInToday(start)
+        let date = Database.dateFmt().string(from: start)
+        offWorkSummary = OffWorkSummaryData(
+            workMinutes: db.workMinutesForDate(date) + (isToday ? currentSessionWorkMinutes : 0),
+            breakCount: isToday ? todayDone : db.countForDate(date),
+            isToday: isToday
+        )
+        setupShortcutMonitors()
         playAlertSound()
         overlayManager.showOffWorkSummary()
 
@@ -1728,7 +1779,14 @@ final class AppState {
         offWorkSummaryTimer?.invalidate()
         offWorkSummaryTimer = nil
         offWorkSummary = nil
-        overlayManager.hideAll()
+        setupShortcutMonitors()
+        // A duration-based reminder can overlap an active break. Its window and
+        // countdown must survive dismissal of the summary displayed in that card.
+        if phase == .alerting || phase == .breaking || phase == .waiting {
+            overlayManager.menuPanelContentDidChange()
+        } else {
+            overlayManager.hideAll()
+        }
     }
 
     // MARK: - Quiet Countdown
@@ -1809,7 +1867,7 @@ final class AppState {
     /// alerting/waiting keeps the combo usable by other apps the rest of
     /// the time.
     func setupShortcutMonitors() {
-        guard config.shortcutEnabled, phase == .alerting || phase == .waiting, !isPreview else {
+        guard config.shortcutEnabled, phase == .alerting || phase == .waiting, !isPreview, offWorkSummary == nil else {
             quickConfirmHotKey.unregister()
             return
         }

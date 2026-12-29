@@ -22,6 +22,8 @@ final class Database {
         createTables()
     }
 
+    deinit { sqlite3_close(db) }
+
     func addRecord(date: String, count: Int = 1) {
         let now = ISO8601DateFormatter().string(from: Date())
         for _ in 0..<count {
@@ -56,6 +58,11 @@ final class Database {
                 daily_goal INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(date);
+            CREATE TABLE IF NOT EXISTS work_checkins (
+                date TEXT PRIMARY KEY NOT NULL,
+                started_at REAL NOT NULL,
+                reminded INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS config (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -98,6 +105,7 @@ final class Database {
     func loadConfig() -> AppConfig {
         var config = AppConfig()
         var planJSON: String?
+        var offWorkMinutes: Int?
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "SELECT key, value FROM config", -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
@@ -160,6 +168,7 @@ final class Database {
                 case "work_start_time": config.workStartTime = value
                 case "work_end_time": config.workEndTime = value
                 case "off_work_summary_enabled": config.offWorkSummaryEnabled = value == "1"
+                case "off_work_duration_minutes": offWorkMinutes = Int(value)
                 case "long_break_enabled": config.longBreakEnabled = value == "1"
                 case "long_break_interval": config.longBreakInterval = Int(value) ?? 4
                 case "long_break_seconds": config.longBreakSeconds = Int(value) ?? 900
@@ -179,6 +188,14 @@ final class Database {
         sqlite3_finalize(stmt)
 
         if let planJSON { config.dayPlan = DayPlan.decode(planJSON, config: config) ?? DayPlan() }
+
+        if let offWorkMinutes, OffWorkSchedule.durationRange.contains(offWorkMinutes) {
+            config.offWorkDurationMinutes = offWorkMinutes
+        } else if config.offWorkSummaryEnabled {
+            // Older versions only stored the fixed work window, including overnight windows.
+            let span = QuietHourPeriod(start: config.workStartTime, end: config.workEndTime).minutes.count
+            if OffWorkSchedule.durationRange.contains(span) { config.offWorkDurationMinutes = span }
+        }
 
         // Set global language immediately
         L.lang = config.language
@@ -246,7 +263,42 @@ final class Database {
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('work_start_time', '\(config.workStartTime)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('work_end_time', '\(config.workEndTime)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('off_work_summary_enabled', '\(config.offWorkSummaryEnabled ? "1" : "0")')")
+        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('off_work_duration_minutes', '\(config.offWorkDurationMinutes)')")
         exec("DELETE FROM config WHERE key = 'break_minutes'")
+    }
+
+    // MARK: - Daily work check-ins
+
+    func workCheckIn(on date: Date) -> WorkCheckIn? {
+        var stmt: OpaquePointer?
+        let sql = "SELECT started_at, reminded FROM work_checkins WHERE date = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, AppConfig.dateKey(for: date, timeZone: .current))
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return WorkCheckIn(start: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0)),
+                           reminded: sqlite3_column_int(stmt, 1) != 0)
+    }
+
+    /// Read back the winning row even if another launch already recorded today's first input.
+    func recordWorkCheckIn(at date: Date) -> WorkCheckIn? {
+        var stmt: OpaquePointer?
+        let sql = "INSERT OR IGNORE INTO work_checkins (date, started_at) VALUES (?, ?)"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, AppConfig.dateKey(for: date, timeZone: .current))
+        sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { return nil }
+        return workCheckIn(on: date)
+    }
+
+    func claimOffWorkReminder(for start: Date) -> Bool {
+        var stmt: OpaquePointer?
+        let sql = "UPDATE work_checkins SET reminded = 1 WHERE date = ? AND reminded = 0 RETURNING date"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, AppConfig.dateKey(for: start, timeZone: .current))
+        return sqlite3_step(stmt) == SQLITE_ROW && sqlite3_step(stmt) == SQLITE_DONE
     }
 
     // MARK: - Records
@@ -693,6 +745,7 @@ final class Database {
     func resetAllData() {
         exec("DELETE FROM records")
         exec("DELETE FROM sessions")
+        exec("DELETE FROM work_checkins")
     }
 
     func resetConfig() {
@@ -972,6 +1025,7 @@ final class Database {
     /// an imported `work_minutes` of 999999999 would otherwise schedule a tick
     /// that never fires.
     private static let configRanges: [String: ClosedRange<Int>] = [
+        "off_work_duration_minutes": OffWorkSchedule.durationRange,
         "work_minutes": Rhythm.workRange,
         "saved_work_minutes": Rhythm.workRange,
         "break_seconds": Rhythm.breakRange,
