@@ -173,6 +173,10 @@ struct L {
     static func alertSoundRepeatTimes(_ count: Int) -> String {
         isZh ? "\(count) 次" : "\(count)×"
     }
+    static var breakEndSound: String { isZh ? "休息结束提示音" : "End of Break Sound" }
+    static var helpBreakEndSound: String {
+        isZh ? "休息倒计时结束时播放一次提示音。" : "Plays a sound once when the break timer reaches zero."
+    }
     static var activityDetectSound: String { isZh ? "操作检测提示音" : "Activity Detection Sound" }
     static var alertSoundLabel: String { isZh ? "提醒声音" : "Alert Sound" }
     static var detectSoundLabel: String { isZh ? "检测提示音" : "Detection Sound" }

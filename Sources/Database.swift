@@ -71,6 +71,8 @@ final class Database {
             ("daily_goal", "8"),
             ("reminders", "[]"),
             ("sound_enabled", "1"),
+            ("break_end_sound", "0"),
+            ("break_end_sound_name", "Ping"),
             ("break_detect_sound", "0"),
             ("break_position", "menu_window"),
             ("break_confirm", "1"),
@@ -120,6 +122,8 @@ final class Database {
                         config.reminders = arr
                     }
                 case "sound_enabled": config.soundEnabled = value == "1"
+                case "break_end_sound": config.breakEndSound = value == "1"
+                case "break_end_sound_name": config.breakEndSoundName = value
                 case "break_detect_sound": config.breakDetectSound = value == "1"
                 case "break_position": config.breakPosition = BreakPosition(rawValue: value) ?? .menuWindow
                 case "break_display_target": config.breakDisplayTarget = BreakDisplayTarget(rawValue: value) ?? .activeScreen
@@ -199,6 +203,8 @@ final class Database {
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('daily_goal', '\(config.dailyGoal)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('reminders', '\(remindersJSON.replacingOccurrences(of: "'", with: "''"))')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('sound_enabled', '\(config.soundEnabled ? "1" : "0")')")
+        let endSound = config.breakEndSoundName.replacingOccurrences(of: "'", with: "''")
+        exec("INSERT OR REPLACE INTO config (key, value) VALUES ('break_end_sound', '\(config.breakEndSound ? "1" : "0")'), ('break_end_sound_name', '\(endSound)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('break_detect_sound', '\(config.breakDetectSound ? "1" : "0")')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('break_position', '\(config.breakPosition.rawValue)')")
         exec("INSERT OR REPLACE INTO config (key, value) VALUES ('break_display_target', '\(config.breakDisplayTarget.rawValue)')")

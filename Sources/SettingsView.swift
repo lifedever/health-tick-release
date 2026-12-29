@@ -1162,6 +1162,15 @@ struct BreakTab: View {
                 Divider().padding(.leading, rowContentInset)
                 soundRow(
                     state: state,
+                    icon: "bell.badge.fill",
+                    color: .blue,
+                    label: L.breakEndSound,
+                    isOn: $state.config.breakEndSound,
+                    sound: $state.config.breakEndSoundName
+                )
+                Divider().padding(.leading, rowContentInset)
+                soundRow(
+                    state: state,
                     icon: "ear.fill",
                     color: .teal,
                     label: L.activityDetectSound,
@@ -1256,7 +1265,7 @@ struct BreakTab: View {
 
 }
 
-/// Shared by BreakTab (activity-detect sound) and SystemTab (reminder sound).
+/// Shared by BreakTab (break end and activity detection) and SystemTab (reminder sound).
 private func soundRow(
     state: AppState,
     icon: String,

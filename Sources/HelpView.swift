@@ -42,6 +42,7 @@ struct HelpView: View {
                     featureItem("rectangle.inset.filled", L.helpFeatureBreakPosTitle, L.helpFeatureBreakPos)
                     featureItem("hand.raised.fill", L.helpFeatureBreakConfirmTitle, L.helpFeatureBreakConfirm)
                     featureItem("speaker.wave.2.fill", L.helpFeatureSoundTitle, L.helpFeatureSound)
+                    featureItem("bell.badge.fill", L.breakEndSound, L.helpBreakEndSound)
                     featureItem("ear.fill", L.helpFeatureDetectSoundTitle, L.helpFeatureDetectSound)
                     featureItem("arrow.counterclockwise", L.helpFeatureResetTitle, L.helpFeatureReset)
                     featureItem("pause.fill", L.helpFeaturePauseTitle, L.helpFeaturePause)

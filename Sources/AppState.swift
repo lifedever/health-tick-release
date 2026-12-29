@@ -181,6 +181,9 @@ struct AppConfig: Equatable {
     var dailyGoal: Int = 8
     var reminders: [String] = [L.defaultReminder1, L.defaultReminder2]
     var soundEnabled: Bool = true
+    var breakEndSound = false
+    var breakEndSoundName = "Ping"
+    var breakEndSoundToPlay: String? { breakEndSound ? breakEndSoundName : nil }
     var breakDetectSound: Bool = false
     var breakPosition: BreakPosition = .menuWindow
     var breakDisplayTarget: BreakDisplayTarget = .activeScreen
@@ -835,6 +838,9 @@ final class AppState {
     private func onBreakDone() {
         Probe.log("onBreakDone -> waiting")
         phase = .waiting
+        if let sound = config.breakEndSoundToPlay {
+            NSSound(named: sound)?.play()
+        }
         remainingSeconds = 0
         breakWarning = ""
         // The break UI (pinned menu panel or floating card) persists across
