@@ -1519,8 +1519,8 @@ final class BreakOverlayManager {
                 y = vis.midY - ph / 2
             case .menuWindow:
                 // Flush under the menu bar, centered like the real dropdown.
-                // Anchor priority: live icon frame → last system-panel frame
-                // (covers iBar-proxied icons) → right corner.
+                // Prefer the last panel's display, then the icon's. On that
+                // display align to the live icon, cached panel or right corner.
                 y = vis.maxY - ph - 4
                 if let anchorX = menuAnchorX(on: screen) {
                     x = min(max(anchorX - pw / 2, vis.minX + 8), vis.maxX - pw - 8)
