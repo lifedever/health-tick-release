@@ -130,6 +130,8 @@ struct MenuPanelRoot: View {
 
     var body: some View {
         MenuView()
+            // Only system presentations can establish a display anchor.
+            .onAppear { state.overlayManager.noteSystemMenuPanelOpened() }
             .id(state.phase)
             .onChange(of: state.menuPanelDismissRequest) { _, _ in
                 // Expired = a swallowed request replayed on re-presentation;

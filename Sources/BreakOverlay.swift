@@ -528,7 +528,7 @@ private class KeyablePanel: NSPanel {
 }
 
 /// Last screen frame of the SYSTEM MenuBarExtra panel, recorded whenever the
-/// user opens it (see MenuPanelFrameRecorder in MenuView). Menu-bar managers
+/// user opens it (see MenuPanelRoot). Menu-bar managers
 /// (iBar / Bartender) pull the real status icon out of the window server and
 /// draw a proxy — the icon is untraceable at popup time, but the system panel
 /// always opens under that proxy, so its last frame is the best anchor for
@@ -768,6 +768,8 @@ final class BreakOverlayManager {
 
     // MARK: - Panel warm-up (force-create the lazily-built system panel)
 
+    private var performingWarmUpClick = false
+
     /// SwiftUI builds the MenuBarExtra panel lazily on its FIRST presentation:
     /// until the user clicks the icon once, the NSPanel object doesn't exist,
     /// so pinMenuPanel would need the temporary MenuView. Warm it up at
@@ -794,7 +796,9 @@ final class BreakOverlayManager {
             return
         }
         Probe.log("warmUp: performClick on status button (attempt \(attempt))")
+        performingWarmUpClick = true
         button.performClick(nil)
+        performingWarmUpClick = false
         guard let panel = findMenuBarPanel(includeHidden: true) else {
             Probe.log("warmUp: performClick did NOT create the panel")
             return
@@ -1240,17 +1244,32 @@ final class BreakOverlayManager {
     // in-band frame stays in band — the check below is a no-op on every
     // healthy path (issue #9 red line: zero setFrame when nothing is wrong).
 
-    /// The screen that should host the auto-popped panel: the screen holding
-    /// the status icon (live frame, else the last recorded system-panel
-    /// frame — iBar-proxied icons have no live frame), falling back to the
-    /// panel's own screen, then the mouse's.
-    private func menuAnchorScreen(for panel: NSPanel) -> NSScreen? {
-        for anchor in [statusItemIconFrame(), MenuPanelAnchor.lastFrame] {
-            if let a = anchor, let s = NSScreen.screens.first(where: { $0.frame.intersects(a) }) {
-                return s
-            }
+    // The status button can belong to the primary display even when the
+    // user opened the panel on another display (#42). Resolve both axes
+    // together so stacked displays cannot borrow each other's icon.
+    nonisolated static func menuAnchor(last: CGRect?, icon: CGRect?, screens: [CGRect])
+        -> (screen: CGRect, x: CGFloat)? {
+        func display(of frame: CGRect?) -> CGRect? {
+            guard let frame, !frame.isEmpty else { return nil }
+            return screens.first { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
         }
-        return panel.screen ?? activeScreen()
+        let iconScreen = display(of: icon)
+        guard let screen = display(of: last) ?? iconScreen else { return nil }
+        // Align under the live icon only if it belongs to this display.
+        guard let anchor = iconScreen == screen ? icon : last else { return nil }
+        return (screen, anchor.midX)
+    }
+
+    private func menuAnchorScreen(for panel: NSPanel? = nil) -> NSScreen? {
+        let screens = NSScreen.screens
+        let anchor = Self.menuAnchor(last: MenuPanelAnchor.lastFrame, icon: statusItemIconFrame(),
+                                     screens: screens.map(\.frame))
+        return screens.first { $0.frame == anchor?.screen } ?? panel?.screen ?? activeScreen()
+    }
+
+    private func menuAnchorX(on screen: NSScreen) -> CGFloat? {
+        Self.menuAnchor(last: MenuPanelAnchor.lastFrame, icon: statusItemIconFrame(),
+                        screens: [screen.frame])?.x
     }
 
     /// Returns the in-band frame for `f`, or nil when `f` is already fine.
@@ -1266,9 +1285,7 @@ final class BreakOverlayManager {
         if topOK && xOK { return nil }
         var out = f
         out.origin.y = (vis.maxY - 4) - f.height
-        let anchorX = [statusItemIconFrame()?.midX, MenuPanelAnchor.lastFrame?.midX]
-            .compactMap { $0 }
-            .first { $0 > vis.minX && $0 < vis.maxX }
+        let anchorX = menuAnchorX(on: screen)
         if let anchorX { out.origin.x = anchorX - f.width / 2 }
         out.origin.x = min(max(out.origin.x, vis.minX + 8), vis.maxX - f.width - 8)
         return out
@@ -1299,11 +1316,11 @@ final class BreakOverlayManager {
     /// last opened it (covers iBar-proxied icons) — or the top-right corner.
     private func repositionMenuPanelIfNeeded(_ panel: NSPanel) {
         if NSScreen.screens.contains(where: { $0.frame.intersects(panel.frame) }) { return }
-        guard let screen = activeScreen() else { return }
+        guard let screen = menuAnchorScreen(for: panel) else { return }
         let vis = screen.visibleFrame
         let origin: NSPoint
-        if let cached = MenuPanelAnchor.lastFrame, cached.midX > vis.minX, cached.midX < vis.maxX {
-            origin = NSPoint(x: cached.midX - panel.frame.width / 2,
+        if let x = menuAnchorX(on: screen) {
+            origin = NSPoint(x: x - panel.frame.width / 2,
                              y: vis.maxY - panel.frame.height - 4)
         } else {
             origin = NSPoint(x: vis.maxX - panel.frame.width - 8,
@@ -1312,10 +1329,16 @@ final class BreakOverlayManager {
         panel.setFrameOrigin(origin)
     }
 
-    /// Called from MenuView.onAppear on every presentation / content rebuild
-    /// of the system panel: record the anchor and repair the frame.
+    private func rememberMenuPanel(_ panel: NSPanel) {
+        guard !performingWarmUpClick,
+              Self.menuPanelHasContent(alpha: panel.alphaValue, size: panel.frame.size) else { return }
+        MenuPanelAnchor.lastFrame = panel.frame
+    }
+
+    /// Capture a new screen before any queued repair uses the previous one.
+    /// Re-sample after presentation because AppKit may still be laying out.
     func noteSystemMenuPanelOpened() {
-        Probe.log("noteSystemMenuPanelOpened (MenuView.onAppear)")
+        if let panel = findMenuBarPanel() { rememberMenuPanel(panel) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self, let panel = self.findMenuBarPanel() else { return }
             Probe.log("repairHook: visible=\(panel.isVisible) onSpace=\(panel.isOnActiveSpace) frame=\(panel.frame)")
@@ -1331,7 +1354,7 @@ final class BreakOverlayManager {
                panel.isOnActiveSpace, self.isOnScreenPerWindowServer(panel) {
                 self.finishMenuHandoff(to: panel)
             }
-            MenuPanelAnchor.lastFrame = panel.frame
+            self.rememberMenuPanel(panel)
             // Frame repair on system presentations. NOTE (probe 2026-07-21):
             // this hook only fires when the SYSTEM presents the panel (user
             // click / performClick) — on auto-popped panels SwiftUI defers
@@ -1452,13 +1475,7 @@ final class BreakOverlayManager {
         guard let state = appState else { return }
         let screens: [NSScreen]
         if position == .menuWindow {
-            // Single dropdown card, on the display that hosts the icon (or
-            // where the system panel last opened when the icon is proxied).
-            let anchorFrame = statusItemIconFrame() ?? MenuPanelAnchor.lastFrame
-            let anchorScreen = anchorFrame.flatMap { f in
-                NSScreen.screens.first { $0.frame.intersects(f) }
-            }
-            screens = [anchorScreen ?? activeScreen()].compactMap { $0 }
+            screens = [menuAnchorScreen()].compactMap { $0 }
         } else {
             screens = targetScreens()
         }
@@ -1505,14 +1522,7 @@ final class BreakOverlayManager {
                 // Anchor priority: live icon frame → last system-panel frame
                 // (covers iBar-proxied icons) → right corner.
                 y = vis.maxY - ph - 4
-                let anchorX: CGFloat? = {
-                    if let icon = statusItemIconFrame(),
-                       icon.midX > vis.minX, icon.midX < vis.maxX { return icon.midX }
-                    if let cached = MenuPanelAnchor.lastFrame,
-                       cached.midX > vis.minX, cached.midX < vis.maxX { return cached.midX }
-                    return nil
-                }()
-                if let anchorX {
+                if let anchorX = menuAnchorX(on: screen) {
                     x = min(max(anchorX - pw / 2, vis.minX + 8), vis.maxX - pw - 8)
                 } else {
                     x = vis.maxX - pw - 8
