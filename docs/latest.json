@@ -1,17 +1,17 @@
 {
-  "version": "1.6.33",
-  "notes_zh": "## HealthTick v1.6.33\n\n### ✨ 新增功能\n- 在「设置 → 休息」里开启「休息结束提示音」，闭眼休息时也能听到倒计时结束。默认关闭，可选择音效并试听。普通休息和长休息结束时各响一次，跳过或补记时不响。\n\n### 🐞 Bug 修复\n- 修复「主窗口提醒」偶尔只响铃、不弹窗的问题。系统面板还没创建时，提醒会显示在菜单栏图标下方。系统面板出现后，临时窗口会自动收起。",
+  "version": "1.6.34",
+  "notes_zh": "## HealthTick v1.6.34\n\n### 🐞 Bug 修复\n- 修复「主窗口提醒」有时从扩展屏跳回主屏的问题。在扩展屏的菜单栏打开一次 HealthTick，后续提醒会优先显示在这块屏幕上。",
   "notes_en": "",
   "downloads": {
     "Apple-Silicon": {
-      "url": "https://www.lifedever.com/health-tick-release/downloads/HealthTick-v1.6.33-Apple-Silicon.dmg",
-      "size": 3421326,
-      "sha256": "5ecc9a01d67613c454cb20450bb79d928129cfbd62a24be003633b4e231eb998"
+      "url": "https://www.lifedever.com/health-tick-release/downloads/HealthTick-v1.6.34-Apple-Silicon.dmg",
+      "size": 3422217,
+      "sha256": "6c174549b2072ee50e0322a2b6d9a1069b0647b841fe41132db8ddf30e4caabf"
     },
     "Intel": {
-      "url": "https://www.lifedever.com/health-tick-release/downloads/HealthTick-v1.6.33-Intel.dmg",
-      "size": 3515265,
-      "sha256": "1290cadef22ceff304efc3a6aa41ffc4af569d56eb11b7016a29265170f649c2"
+      "url": "https://www.lifedever.com/health-tick-release/downloads/HealthTick-v1.6.34-Intel.dmg",
+      "size": 3517167,
+      "sha256": "710555da44e326684892d47230378818107a930ed9e786497afdff46e7f8c22b"
     }
   }
 }
